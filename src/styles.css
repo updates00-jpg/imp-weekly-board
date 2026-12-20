@@ -766,3 +766,22 @@ main { display: grid; gap: 14px; padding: 12px 16px 24px; }
 .privacy-hint { display: flex; gap: 7px; align-items: flex-start; margin: -4px 0 14px; color: var(--muted); font-size: .78rem; line-height: 1.4; }
 .privacy-hint svg { flex: 0 0 auto; margin-top: 2px; }
 .task-modal select:disabled { background: #f8fafc; color: var(--ink-2); opacity: 1; }
+
+/* v3.4 push notifications */
+.topbar-actions { display: flex; align-items: center; gap: 2px; }
+.icon-button.is-on { color: #2563eb; }
+.notifications-modal header p { margin: 3px 0 0; color: #64748b; font-size: .85rem; }
+.push-status {
+  display: flex; align-items: center; gap: 8px;
+  padding: 12px 14px; border-radius: 12px; background: #f1f5f9;
+  font-weight: 800; margin: 0 0 14px;
+}
+.push-status.push-on { background: #eff6ff; color: #1d4ed8; }
+.push-status.push-off { color: #475569; }
+.push-intro { margin: 0 0 6px; font-weight: 800; }
+.push-list { margin: 0 0 10px; padding-left: 20px; display: grid; gap: 4px; color: #334155; }
+.push-note { margin: 0 0 18px; color: #64748b; font-size: .85rem; }
+.push-steps { background: #f8fafc; border-radius: 12px; padding: 12px 14px; margin-bottom: 8px; line-height: 1.45; }
+.push-steps p { margin: 0 0 8px; }
+.push-steps ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.push-steps svg { vertical-align: -3px; }

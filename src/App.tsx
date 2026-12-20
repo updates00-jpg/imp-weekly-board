@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { CalendarDays, CalendarRange, ChevronDown, Check, ChevronLeft, ChevronRight, CircleAlert, UsersRound, LogOut, Plus, UserRound, Palmtree, X } from 'lucide-react'
+import { Bell, BellRing, CalendarDays, CalendarRange, ChevronDown, Check, ChevronLeft, ChevronRight, CircleAlert, UsersRound, LogOut, Plus, UserRound, Palmtree, X } from 'lucide-react'
 import type { FormEvent } from 'react'
 import { ArchiveModal } from './components/ArchiveModal'
 import { LeaveModal, LeavePage } from './components/Leave'
 import { Login } from './components/Login'
+import { NotificationsModal } from './components/NotificationsModal'
 import { PlanningBoard } from './components/PlanningBoard'
 import { ShiftModal } from './components/ShiftModal'
 import { TaskList } from './components/TaskList'
@@ -13,6 +14,7 @@ import { EmptyState, TaskSection, TaskToolbar } from './components/ui'
 import { addDays, formatDay, formatLongDay, formatWeekRange, startOfWeek, toIsoDate } from './date'
 import { USERS } from './lib/constants'
 import { compressTaskPhoto } from './lib/photos'
+import { disablePush, flushPushNotifications, getPushState, syncPushSubscription, type PushState } from './lib/push'
 import { ACTIVE, addIsoDays, isMineTask, isOverdue, sortByStart, taskImagePaths, taskOccursOnDate } from './lib/tasks'
 import { supabase } from './supabase'
 import { useBoardData } from './hooks/useBoardData'
@@ -52,6 +54,10 @@ function App() {
   const [scope, setScope] = useState<'all' | 'mine'>('all')
   const [notice, setNotice] = useState<{ text: string; kind: 'success' | 'error' } | null>(null)
   const lastTodayRef = useRef(toIsoDate(new Date()))
+  const [notificationsOpen, setNotificationsOpen] = useState(false)
+  const [pushState, setPushState] = useState<PushState | null>(null)
+  // Set by tapping a notification: open that task once it is loaded.
+  const [pendingTaskId, setPendingTaskId] = useState<string | null>(() => new URLSearchParams(window.location.search).get('task'))
   const [loading, setLoading] = useState(true)
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Task | null>(null)
@@ -151,6 +157,45 @@ function App() {
       window.clearInterval(dateCheckTimer)
     }
   }, [session, refreshAll])
+
+  useEffect(() => {
+    if (!session) return
+    getPushState().then(setPushState).catch(() => setPushState('unsupported'))
+    syncPushSubscription().catch((error) => console.warn('Could not refresh push subscription:', error))
+  }, [session])
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === 'open-task' && typeof event.data.taskId === 'string') {
+        setPendingTaskId(event.data.taskId)
+        refreshAll()
+      }
+    }
+    navigator.serviceWorker.addEventListener('message', onMessage)
+    return () => navigator.serviceWorker.removeEventListener('message', onMessage)
+  }, [refreshAll])
+
+  useEffect(() => {
+    if (!pendingTaskId) return
+    if (window.location.search.includes('task=')) {
+      const url = new URL(window.location.href)
+      url.searchParams.delete('task')
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash)
+    }
+    const task = allTasks.find((item) => item.id === pendingTaskId)
+    if (!task) return
+    setPendingTaskId(null)
+    setSelectedDate(new Date(`${task.task_date}T12:00:00`))
+    openEdit(task)
+    // openEdit only reads the task it is given.
+  }, [pendingTaskId, allTasks])
+
+  async function signOut() {
+    // Stop this phone's notifications first, so the next person signing in here does not get them.
+    await disablePush().catch(() => undefined)
+    await supabase.auth.signOut()
+  }
 
   function openNew(date = selectedDate) {
     setEditing(null)
@@ -388,6 +433,7 @@ function App() {
       }
 
       await loadTasks()
+      flushPushNotifications()
       setFormOpen(false)
       if (warning) showError(warning)
       else showSuccess(editing ? 'Task changes saved.' : 'Task created.')
@@ -471,6 +517,7 @@ function App() {
       showError(error.message)
       return
     }
+    flushPushNotifications()
     showSuccess(status === 'completed' ? `“${task.title}” completed.` : status === 'in_progress' ? `“${task.title}” started.` : 'Task updated.')
   }
 
@@ -491,6 +538,7 @@ function App() {
       return false
     }
     setFormOpen(false)
+    flushPushNotifications()
     showSuccess('Task moved to trash.')
     loadArchivedTasks().catch((error) => showError(error.message || "Could not refresh trash."))
     return true
@@ -507,6 +555,7 @@ function App() {
     }
     setArchivedTasks((current) => current.filter((item) => item.id !== task.id))
     await loadTasks()
+    flushPushNotifications()
     showSuccess('Task restored.')
   }
 
@@ -601,9 +650,16 @@ function App() {
           <div className="eyebrow">{eyebrow}</div>
           <h1>{title}</h1>
         </div>
-        <button className="icon-button" onClick={() => supabase.auth.signOut()} aria-label={`Sign out ${profile?.username || ''}`} title="Sign out">
-          <LogOut size={19} />
-        </button>
+        <div className="topbar-actions">
+          {pushState && pushState !== 'unsupported' && (
+            <button className={`icon-button ${pushState === 'on' ? 'is-on' : ''}`} onClick={() => setNotificationsOpen(true)} aria-label={`Notifications ${pushState === 'on' ? 'on' : 'off'}`} title="Notifications">
+              {pushState === 'on' ? <BellRing size={19} /> : <Bell size={19} />}
+            </button>
+          )}
+          <button className="icon-button" onClick={signOut} aria-label={`Sign out ${profile?.username || ''}`} title="Sign out">
+            <LogOut size={19} />
+          </button>
+        </div>
       </header>
 
       {notice && (
@@ -783,6 +839,7 @@ function App() {
 
       {shiftOpen && <ShiftModal form={shiftForm} setForm={setShiftForm} profiles={profiles} editing={Boolean(editingShift)} onClose={() => { setShiftOpen(false); setEditingShift(null) }} onSubmit={saveShift} saving={saving} />}
 
+      {notificationsOpen && <NotificationsModal onClose={() => setNotificationsOpen(false)} onState={setPushState} showSuccess={showSuccess} showError={showError} />}
       {leaveOpen && <LeaveModal form={leaveForm} setForm={setLeaveForm} profiles={profiles} viewer={profile} editing={Boolean(editingLeave)} onClose={() => { setLeaveOpen(false); setEditingLeave(null) }} onSubmit={saveLeave} saving={saving} />}
     </div>
   )

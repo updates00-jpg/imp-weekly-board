@@ -100,6 +100,27 @@ Po migracji:
 
 Aplikacja działa też przed uruchomieniem migracji, wtedy jeszcze bez ukrywania danych.
 
+## Aktualizacja do v3.4 (powiadomienia push)
+
+Powiadomienia wysyła funkcja Supabase Edge Function `send-push` (`supabase/functions/send-push/`). Aplikacja wywołuje ją zaraz po zapisaniu zmiany. Funkcja bierze nowe wpisy z historii zadań, ustala, kogo dotyczą, i wysyła powiadomienie na telefony tych osób. Każda zmiana jest ogłaszana co najwyżej raz.
+
+Kto dostaje powiadomienie:
+- osoba przypisana do zadania albo z niego usunięta;
+- wszyscy przy zadaniu, gdy zmieni się jego termin lub godzina, gdy ktoś je zacznie, skończy, zablokuje albo przeniesie do kosza;
+- nigdy autor zmiany.
+
+Konfiguracja (raz):
+1. W Supabase (`SQL Editor`) uruchom `supabase/migration_v3_4_push_notifications.sql`. Można go uruchomić ponownie.
+2. Na supabase.com wejdź w **Account → Access Tokens** i utwórz token.
+3. Na GitHubie wejdź w **Settings → Secrets and variables → Actions** i dodaj dwa sekrety repozytorium:
+   - `SUPABASE_ACCESS_TOKEN` – token z kroku 2;
+   - `VAPID_PRIVATE_KEY` – klucz prywatny pasujący do `VAPID_PUBLIC_KEY` w `src/lib/push.ts`. **Nie wpisuj go do kodu.**
+4. Workflow **Deploy push notifications** wdraża funkcję i zapisuje klucz w jej sekretach. Uruchamia się sam po każdej zmianie w `supabase/functions/`, a ręcznie: zakładka **Actions → Deploy push notifications → Run workflow**.
+
+Nowy klucz VAPID (np. po wycieku) wygenerujesz poleceniem `npx web-push generate-vapid-keys`. Klucz publiczny wpisz w `src/lib/push.ts` i `supabase/functions/send-push/index.ts`, a prywatny w sekret `VAPID_PRIVATE_KEY`. Po zmianie klucza każdy musi ponownie włączyć powiadomienia.
+
+Na telefonie: dzwonek u góry ekranu → **Turn on** → **Send test**. Na iPhonie (iOS 16.4 lub nowszy) powiadomienia działają tylko w aplikacji dodanej do ekranu głównego. Wylogowanie wyłącza powiadomienia na danym telefonie.
+
 ## Testy i struktura kodu
 
 ```bash
@@ -116,7 +137,8 @@ Testy sprawdzają logikę dat: dyżury i zadania przez noc, zadania wielodniowe,
 - `src/hooks/useBoardData.ts` – ładowanie danych i synchronizacja przez Realtime;
 - `src/data/api.ts` – wszystkie zapytania do Supabase;
 - `src/lib/` – logika zadań i dat (z testami), kompresja zdjęć, stałe;
-- `src/components/` – widoki i formularze.
+- `src/components/` – widoki i formularze;
+- `supabase/functions/send-push/` – wysyłanie powiadomień (`notify.ts` to treść powiadomień, testowana w `src/lib/notify.test.ts`).
 
 ## 4. Publikacja na GitHub Pages
 
