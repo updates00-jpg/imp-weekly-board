@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Session } from '@supabase/supabase-js'
 import { supabase } from '../supabase'
 import { addDays, toIsoDate } from '../date'
 import { fetchArchivedTasks, fetchLeavePeriods, fetchProfile, fetchProfiles, fetchShifts, fetchTasks } from '../data/api'
+import { attachLeaveProfiles } from '../lib/leave'
 import type { LeavePeriod, Profile, Shift, Task } from '../types'
 
 /** Finished tasks are kept this many days back so My Tasks can show recent completions. */
@@ -99,6 +100,19 @@ export function useBoardData(session: Session | null, weekStart: Date, onError: 
     }
   }, [userId, loadTasks, loadArchivedTasks, loadShifts, loadLeavePeriods, report])
 
+  // Realtime only delivers rows the reader may select, and members may now select only
+  // their own leave. Poll the shared calendar while the app is visible so they still see
+  // colleagues' new absences within a couple of minutes.
+  useEffect(() => {
+    if (!userId || isAdmin) return
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') loadLeavePeriods().catch(report)
+    }, 120_000)
+    return () => window.clearInterval(timer)
+  }, [userId, isAdmin, loadLeavePeriods, report])
+
+  const leavePeriodsWithProfiles = useMemo(() => attachLeaveProfiles(leavePeriods, profiles), [leavePeriods, profiles])
+
   /** Change (or with `null`, drop) one task locally so every view and counter updates at once. */
   const patchTask = useCallback((taskId: string, change: (task: Task) => Task | null) => {
     setAllTasks((list) => list.flatMap((item) => {
@@ -116,7 +130,7 @@ export function useBoardData(session: Session | null, weekStart: Date, onError: 
     setArchivedTasks,
     shifts,
     setShifts,
-    leavePeriods,
+    leavePeriods: leavePeriodsWithProfiles,
     setLeavePeriods,
     loadTasks,
     loadArchivedTasks,

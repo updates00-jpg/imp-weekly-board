@@ -88,6 +88,18 @@ Migracja:
 
 Historia jest widoczna w formularzu edycji zadania (sekcja **History**). Zmiany sprzed migracji też się pokażą, poza zmianami przypisanych osób.
 
+## Aktualizacja do v3.3 (prywatność urlopów)
+
+Przed wdrożeniem v3.3 uruchom raz w Supabase (`SQL Editor`) plik `supabase/migration_v3_3_leave_privacy.sql`. Można go bezpiecznie uruchomić ponownie.
+
+Po migracji:
+- wszyscy widzą, **kto i kiedy** jest nieobecny (to jest potrzebne do planowania);
+- **rodzaj urlopu** (np. chorobowy) i **notatkę** widzą tylko admini i sama osoba, a pozostali widzą „Absent”;
+- zwykły użytkownik może dodawać i edytować tylko własne urlopy, a admin urlopy wszystkich;
+- aplikacja czyta urlopy z widoku `leave_calendar`, a tabelę `leave_periods` może czytać tylko admin i właściciel wpisu.
+
+Aplikacja działa też przed uruchomieniem migracji, wtedy jeszcze bez ukrywania danych.
+
 ## Testy i struktura kodu
 
 ```bash

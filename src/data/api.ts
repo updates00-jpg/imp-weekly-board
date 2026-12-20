@@ -61,14 +61,23 @@ export async function fetchShifts(fromIso: string, toIso: string): Promise<Shift
   return (data || []) as Shift[]
 }
 
-/** Every leave record: the Leave tab lists past ones too; day and week views filter locally. */
+/**
+ * Every leave record (the Leave tab lists past ones too; day and week views filter locally).
+ * Read from the `leave_calendar` view, which hides type and note from people who may not
+ * see them. Until migration v3.3 has been run the view does not exist, so fall back to the
+ * table to keep the app working during the rollout.
+ */
 export async function fetchLeavePeriods(): Promise<LeavePeriod[]> {
-  const { data, error } = await supabase
+  const { data, error } = await supabase.from('leave_calendar').select('*').order('start_date')
+  if (!error) return (data || []) as LeavePeriod[]
+  const viewMissing = error.code === 'PGRST205' || error.code === '42P01' || /leave_calendar/.test(error.message || '')
+  if (!viewMissing) throw error
+  const fallback = await supabase
     .from('leave_periods')
     .select(`*, profile:profiles!leave_periods_profile_id_fkey(${PROFILE_COLUMNS})`)
     .order('start_date')
-  if (error) throw error
-  return (data || []) as LeavePeriod[]
+  if (fallback.error) throw fallback.error
+  return (fallback.data || []) as LeavePeriod[]
 }
 
 /** The most recent log rows for one task; readable by every active user. */
