@@ -26,6 +26,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm install
+      # Never deploy a version whose date logic tests fail.
+      - run: npm test
       - run: npm run build
         env:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}

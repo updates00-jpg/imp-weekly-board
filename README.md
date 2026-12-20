@@ -77,6 +77,24 @@ Uruchom:
 npm run dev
 ```
 
+## Testy i struktura kodu
+
+```bash
+npm test
+```
+
+```bash
+npm run typecheck
+```
+
+Testy sprawdzają logikę dat: dyżury i zadania przez noc, zadania wielodniowe, zmianę czasu letniego/zimowego, początek tygodnia. Uruchamiają się automatycznie przy każdym pull requeście i przed każdym wdrożeniem.
+
+- `src/App.tsx` – stan ekranu, nawigacja i zapisywanie zmian;
+- `src/hooks/useBoardData.ts` – ładowanie danych i synchronizacja przez Realtime;
+- `src/data/api.ts` – wszystkie zapytania do Supabase;
+- `src/lib/` – logika zadań i dat (z testami), kompresja zdjęć, stałe;
+- `src/components/` – widoki i formularze.
+
 ## 4. Publikacja na GitHub Pages
 
 1. Utwórz repozytorium, np. `imp-weekly-board`.
