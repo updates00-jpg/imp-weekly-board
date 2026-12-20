@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { Check, ChevronLeft, ChevronRight, Clock3, Plus, Pencil, Trash2, X } from 'lucide-react'
 import { addDays, formatLongDay, isSameDay, toIsoDate } from '../date'
-import { LEAVE_LABELS, STATUS_LABELS } from '../lib/constants'
+import { STATUS_LABELS } from '../lib/constants'
+import { leaveLabel } from '../lib/leave'
 import { formatShortDate, formatTaskTime, taskOccursOnDate } from '../lib/tasks'
 import type { LeavePeriod, Profile, Shift, Task } from '../types'
 import { Modal } from './ui'
@@ -144,7 +145,7 @@ export function PlanningBoard({
           return <button type="button" key={cell.profile.id} className={`board-focus-row ${cell.leave ? 'is-leave' : count === 0 && !shift ? 'is-free' : ''}`} onClick={() => setSelected(cell)}>
             <strong>{cell.profile.username}</strong>
             <span className="board-focus-status">
-              {cell.leave ? <><i className="tag tag-leave">L</i> {LEAVE_LABELS[cell.leave.leave_type]}</>
+              {cell.leave ? <><i className="tag tag-leave">L</i> {leaveLabel(cell.leave)}</>
                 : shift ? <><i className={`tag tag-${shift.shift_type}`}>{shift.shift_type === 'duty' ? 'D' : 'SB'}</i> {shift.shift_type === 'duty' ? 'Duty' : 'Stand By'}</>
                 : count === 0 ? <span className="muted">Free</span> : null}
             </span>
@@ -158,7 +159,7 @@ export function PlanningBoard({
     {selected && <Modal onClose={() => setSelected(null)} dismissOnBackdrop>
       <section className="task-modal board-detail-modal" role="dialog" aria-modal="true" aria-label={`${selected.profile.username}, ${formatLongDay(selected.date)}`}>
         <header><div><h2>{selected.profile.username}</h2><p>{formatLongDay(selected.date)}</p></div><button type="button" onClick={() => setSelected(null)} aria-label="Close"><X /></button></header>
-        {selected.leave && <div className="board-detail-status leave-status"><i className="tag tag-leave">L</i> {LEAVE_LABELS[selected.leave.leave_type]} · {formatShortDate(selected.leave.start_date)} → {formatShortDate(selected.leave.end_date)}</div>}
+        {selected.leave && <div className="board-detail-status leave-status"><i className="tag tag-leave">L</i> {leaveLabel(selected.leave)} · {formatShortDate(selected.leave.start_date)} → {formatShortDate(selected.leave.end_date)}</div>}
         {selected.shifts.map((shift) => <div className="shift-detail shift-detail-managed" key={shift.id}>
           <i className={`tag tag-${shift.shift_type}`}>{shift.shift_type === 'duty' ? 'D' : 'SB'}</i>
           <div><strong>{shift.shift_type === 'duty' ? 'Duty' : 'Stand By'}</strong><small>{formatShortDate(shift.start_date)} {shift.start_time.slice(0, 5)} → {formatShortDate(shift.end_date)} {shift.end_time.slice(0, 5)}</small></div>

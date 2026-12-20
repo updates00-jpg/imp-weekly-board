@@ -52,12 +52,15 @@ export type LeaveType = 'annual' | 'sick' | 'training' | 'other'
 export interface LeavePeriod {
   id: string
   profile_id: string
-  leave_type: LeaveType
+  /** Null when the reader may not see it (not an admin and not their own leave). */
+  leave_type: LeaveType | null
   start_date: string
   end_date: string
   note: string | null
   created_by: string
   created_at: string
+  /** False when type and note are hidden from the reader. */
+  details_visible?: boolean
   profile?: Profile | null
 }
 

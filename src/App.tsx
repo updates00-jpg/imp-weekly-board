@@ -409,7 +409,7 @@ function App() {
     setEditingLeave(leave)
     setLeaveForm({
       profile_id: leave.profile_id,
-      leave_type: leave.leave_type,
+      leave_type: leave.leave_type || 'other',
       start_date: leave.start_date,
       end_date: leave.end_date,
       note: leave.note || '',
@@ -421,6 +421,7 @@ function App() {
     event.preventDefault()
     if (!profile || saving) return
     if (!leaveForm.profile_id) { showError('Select an employee.'); return }
+    if (profile.role !== 'admin' && leaveForm.profile_id !== profile.id) { showError('You can only add or edit your own leave.'); return }
     if (leaveForm.end_date < leaveForm.start_date) { showError('Leave end date cannot be before start date.'); return }
     setSaving(true)
     const payload = {
@@ -434,7 +435,10 @@ function App() {
       ? await supabase.from('leave_periods').update(payload).eq('id', editingLeave.id)
       : await supabase.from('leave_periods').insert({ ...payload, created_by: profile.id })
     setSaving(false)
-    if (error) { showError(error.message); return }
+    if (error) {
+      showError(/row-level security/i.test(error.message) ? 'You can only add or edit your own leave.' : error.message)
+      return
+    }
     await loadLeavePeriods()
     setLeaveOpen(false)
     setEditingLeave(null)
@@ -728,7 +732,7 @@ function App() {
           </>)}
 
           {teamTab === 'leave' && (
-            <LeavePage leaves={leavePeriods} onAdd={() => openLeave()} onEdit={editLeave} onDelete={deleteLeave} canDelete={profile?.role === 'admin'} />
+            <LeavePage leaves={leavePeriods} viewer={profile} onAdd={() => openLeave()} onEdit={editLeave} onDelete={deleteLeave} />
           )}
         </>)}
       </main>
@@ -779,7 +783,7 @@ function App() {
 
       {shiftOpen && <ShiftModal form={shiftForm} setForm={setShiftForm} profiles={profiles} editing={Boolean(editingShift)} onClose={() => { setShiftOpen(false); setEditingShift(null) }} onSubmit={saveShift} saving={saving} />}
 
-      {leaveOpen && <LeaveModal form={leaveForm} setForm={setLeaveForm} profiles={profiles} editing={Boolean(editingLeave)} onClose={() => { setLeaveOpen(false); setEditingLeave(null) }} onSubmit={saveLeave} saving={saving} />}
+      {leaveOpen && <LeaveModal form={leaveForm} setForm={setLeaveForm} profiles={profiles} viewer={profile} editing={Boolean(editingLeave)} onClose={() => { setLeaveOpen(false); setEditingLeave(null) }} onSubmit={saveLeave} saving={saving} />}
     </div>
   )
 }
