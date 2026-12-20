@@ -1,6 +1,6 @@
 import { supabase } from '../supabase'
 import { mapTaskRows } from '../lib/tasks'
-import type { LeavePeriod, Profile, Shift, Task } from '../types'
+import type { ActivityEntry, LeavePeriod, Profile, Shift, Task } from '../types'
 
 const PROFILE_COLUMNS = 'id, username, role, active'
 const TASK_SELECT = `
@@ -69,4 +69,16 @@ export async function fetchLeavePeriods(): Promise<LeavePeriod[]> {
     .order('start_date')
   if (error) throw error
   return (data || []) as LeavePeriod[]
+}
+
+/** The most recent log rows for one task; readable by every active user. */
+export async function fetchTaskHistory(taskId: string, limit = 100): Promise<ActivityEntry[]> {
+  const { data, error } = await supabase
+    .from('activity_log')
+    .select('id, task_id, actor_id, action, old_data, new_data, created_at')
+    .eq('task_id', taskId)
+    .order('created_at', { ascending: false })
+    .limit(limit)
+  if (error) throw error
+  return (data || []) as ActivityEntry[]
 }

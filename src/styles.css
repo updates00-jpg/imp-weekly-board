@@ -743,3 +743,19 @@ main { display: grid; gap: 14px; padding: 12px 16px 24px; }
 .board-detail-list small, .shift-detail small { text-align: left; }
 .board-action-footer { grid-template-columns: 1fr 1fr !important; }
 .task-modal footer.board-action-footer { position: static; margin: 14px 0 0; padding: 0; border: 0; }
+
+/* v3.2: task history */
+.task-history { margin-bottom: 14px; }
+.task-history .details-toggle { margin-bottom: 0; }
+.task-history .details-toggle > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.task-history .details-toggle em { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.task-history .details-toggle.open { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+.history-list { list-style: none; margin: 0; padding: 4px 12px 6px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; }
+.history-list > li { position: relative; padding: 10px 0 10px 16px; border-bottom: 1px solid #f1f5f9; }
+.history-list > li:last-child { border-bottom: 0; }
+.history-list > li::before { content: ''; position: absolute; left: 0; top: 16px; width: 7px; height: 7px; border-radius: 50%; background: #cbd5e1; }
+.history-list > li:first-child::before { background: var(--duty); }
+.history-head { display: flex; justify-content: space-between; gap: 10px; font-size: .84rem; }
+.history-head time { color: var(--muted); font-size: .78rem; font-weight: 600; white-space: nowrap; }
+.history-list ul { margin: 3px 0 0; padding: 0; list-style: none; display: grid; gap: 2px; color: #475569; font-size: .84rem; line-height: 1.35; }
+.history-empty { margin: 0; padding: 12px; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 12px 12px; color: var(--muted); font-size: .84rem; }

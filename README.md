@@ -77,6 +77,17 @@ Uruchom:
 npm run dev
 ```
 
+## Aktualizacja do v3.2 (historia zmian zadań)
+
+Przed wdrożeniem v3.2 uruchom raz w Supabase (`SQL Editor`) plik `supabase/migration_v3_2_task_history.sql`. Można go bezpiecznie uruchomić ponownie.
+
+Migracja:
+- naprawia trwałe usuwanie zadań z kosza (wcześniej kończyło się błędem klucza obcego w `activity_log`);
+- przestaje zapisywać zapisy bez żadnej zmiany;
+- zaczyna zapisywać dodanie i usunięcie osób przypisanych do zadania.
+
+Historia jest widoczna w formularzu edycji zadania (sekcja **History**). Zmiany sprzed migracji też się pokażą, poza zmianami przypisanych osób.
+
 ## Testy i struktura kodu
 
 ```bash

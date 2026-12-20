@@ -334,15 +334,23 @@ function App() {
       }
 
       if (!taskId) throw new Error('Task could not be saved.')
-      const { error: deleteError } = await supabase.from('task_assignees').delete().eq('task_id', taskId)
-      if (deleteError) throw deleteError
-
-      if (form.assignee_ids.length) {
+      // Only touch the people who actually changed, so the task history records
+      // real additions and removals instead of everyone being re-added on each save.
+      const previousAssigneeIds = editing?.assignees?.map((item) => item.id) || []
+      const removedAssigneeIds = previousAssigneeIds.filter((id) => !form.assignee_ids.includes(id))
+      const addedAssigneeIds = form.assignee_ids.filter((id) => !previousAssigneeIds.includes(id))
+      if (removedAssigneeIds.length) {
+        const { error: deleteError } = await supabase.from('task_assignees').delete().eq('task_id', taskId).in('profile_id', removedAssigneeIds)
+        if (deleteError) throw deleteError
+      }
+      if (addedAssigneeIds.length) {
         const { error: insertError } = await supabase.from('task_assignees').insert(
-          form.assignee_ids.map((profileId) => ({ task_id: taskId, profile_id: profileId })),
+          addedAssigneeIds.map((profileId) => ({ task_id: taskId, profile_id: profileId })),
         )
         if (insertError) throw insertError
       }
+
+      let warning = ''
 
       const previousImagePaths = taskImagePaths(editing)
       const keptImagePaths = previousImagePaths.filter((path) => !removedTaskPhotoPaths.includes(path))
@@ -361,15 +369,18 @@ function App() {
         }
 
         const finalImagePaths = [...keptImagePaths, ...uploadedPaths].slice(0, 3)
-        const { error: photoUpdateError } = await supabase.from('tasks').update({
-          image_paths: finalImagePaths,
-          image_path: finalImagePaths[0] || null,
-        }).eq('id', taskId)
-        if (photoUpdateError) throw photoUpdateError
+        const photosChanged = finalImagePaths.join('|') !== previousImagePaths.join('|')
+        if (photosChanged) {
+          const { error: photoUpdateError } = await supabase.from('tasks').update({
+            image_paths: finalImagePaths,
+            image_path: finalImagePaths[0] || null,
+          }).eq('id', taskId)
+          if (photoUpdateError) throw photoUpdateError
+        }
 
         if (removedTaskPhotoPaths.length) {
           const { error: removeStorageError } = await supabase.storage.from('task-images').remove(removedTaskPhotoPaths)
-          if (removeStorageError) showError(`Task saved, but old photo cleanup failed: ${removeStorageError.message}`)
+          if (removeStorageError) warning = `Task saved, but old photo cleanup failed: ${removeStorageError.message}`
         }
       } catch (photoError) {
         if (uploadedPaths.length) await supabase.storage.from('task-images').remove(uploadedPaths)
@@ -378,7 +389,8 @@ function App() {
 
       await loadTasks()
       setFormOpen(false)
-      showSuccess(editing ? 'Task changes saved.' : 'Task created.')
+      if (warning) showError(warning)
+      else showSuccess(editing ? 'Task changes saved.' : 'Task created.')
     } catch (error) {
       showError(error instanceof Error ? error.message : 'Task could not be saved.')
     } finally {

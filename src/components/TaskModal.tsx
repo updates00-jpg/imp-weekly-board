@@ -5,6 +5,7 @@ import { PRIORITY_LABELS, STATUS_LABELS } from '../lib/constants'
 import { addIsoDays, taskImagePaths } from '../lib/tasks'
 import type { Profile, Task, TaskFormData, TaskPriority, TaskStatus } from '../types'
 import { LocalPhotoPreview, TaskPhoto } from './Photos'
+import { TaskHistory } from './TaskHistory'
 import { Modal } from './ui'
 
 export function TaskModal({
@@ -223,6 +224,8 @@ export function TaskModal({
             )}
           </section>
         </>)}
+
+        {editing && <TaskHistory taskId={editing.id} version={editing.updated_at} profiles={profiles} />}
 
         <footer className={onDelete ? 'has-delete' : ''}>
           {onDelete && <button type="button" className="delete-button" onClick={onDelete} disabled={saving} aria-label="Move task to trash"><Trash2 size={18} /></button>}
