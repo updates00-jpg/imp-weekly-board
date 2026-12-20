@@ -5,7 +5,7 @@ Mobilna aplikacja PWA dla użytkowników `IMP-1`–`IMP-15`. Interfejs aplikacji
 ## Co zawiera
 
 - logowanie numerem IMP i 6-cyfrowym PIN-em;
-- widoki `Today`, `Week`, `My Tasks`;
+- widoki `Today`, `My Tasks`, `Week` i `Team` (tablica planowania + urlopy);
 - dodawanie, edycję, miękkie usuwanie i szybką zmianę statusu;
 - przypisywanie wielu użytkowników;
 - role `member` i `admin`;
