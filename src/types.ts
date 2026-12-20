@@ -92,3 +92,15 @@ export interface ShiftFormData {
   start_time: string
   end_time: string
 }
+
+export type ActivityAction = 'created' | 'updated' | 'deleted' | 'assigned' | 'unassigned'
+
+export interface ActivityEntry {
+  id: number
+  task_id: string | null
+  actor_id: string | null
+  action: ActivityAction | string
+  old_data: Record<string, unknown> | null
+  new_data: Record<string, unknown> | null
+  created_at: string
+}
