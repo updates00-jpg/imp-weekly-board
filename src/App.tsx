@@ -1,21 +1,20 @@
-import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react'
+import { FormEvent, ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
   CalendarDays,
+  CalendarRange,
   Camera,
+  ChevronDown,
   Image as ImageIcon,
   Check,
   ChevronLeft,
   ChevronRight,
   CircleAlert,
-  ClipboardList,
-  LayoutGrid,
   Clock3,
   UsersRound,
   LogOut,
   Plus,
   Pencil,
-  RefreshCw,
   Search,
   ArchiveRestore,
   Trash2,
@@ -36,7 +35,7 @@ const EMPTY_FORM: TaskFormData = {
   end_date: toIsoDate(new Date()),
   start_time: '',
   end_time: '',
-  ends_next_day: false,
+  multi_day: false,
   status: 'scheduled',
   priority: 'normal',
   task_kind: 'task',
@@ -64,6 +63,22 @@ const PRIORITY_LABELS: Record<TaskPriority, string> = {
   normal: 'Normal',
   high: 'High',
   urgent: 'Urgent',
+}
+
+const ACTIVE = (task: Task) => task.status !== 'completed' && task.status !== 'cancelled'
+const isMineTask = (task: Task, profileId?: string) => Boolean(profileId) && (task.owner_id === profileId || Boolean(task.assignees?.some((item) => item.id === profileId)))
+const sortByStart = (a: Task, b: Task) => `${a.task_date} ${a.start_time || '00:00'}`.localeCompare(`${b.task_date} ${b.start_time || '00:00'}`)
+
+function mapTaskRows(rows: any[] | null): Task[] {
+  return (rows || []).map((row: any) => ({
+    ...row,
+    assignees: (row.task_assignees || []).map((item: any) => item.profile).filter(Boolean),
+  })) as Task[]
+}
+
+function formatShortDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split('-').map(Number)
+  return new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }).format(new Date(year, month - 1, day, 12))
 }
 
 function addIsoDays(isoDate: string, days: number): string {
@@ -173,9 +188,12 @@ function App() {
   const [tasks, setTasks] = useState<Task[]>([])
   const [personalTasks, setPersonalTasks] = useState<Task[]>([])
   const [selectedDate, setSelectedDate] = useState(new Date())
-  const [view, setView] = useState<'day' | 'week' | 'mine' | 'board' | 'leave'>('day')
+  const [view, setView] = useState<'day' | 'week' | 'mine' | 'team'>('day')
+  const [teamTab, setTeamTab] = useState<'board' | 'leave'>('board')
+  const [scope, setScope] = useState<'all' | 'mine'>('all')
+  const [notice, setNotice] = useState<{ text: string; kind: 'success' | 'error' } | null>(null)
+  const lastTodayRef = useRef(toIsoDate(new Date()))
   const [loading, setLoading] = useState(true)
-  const [message, setMessage] = useState('')
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<Task | null>(null)
   const [form, setForm] = useState<TaskFormData>(EMPTY_FORM)
@@ -192,7 +210,6 @@ function App() {
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [editingLeave, setEditingLeave] = useState<LeavePeriod | null>(null)
   const [leaveForm, setLeaveForm] = useState<LeaveFormData>(EMPTY_LEAVE)
-  const [filter, setFilter] = useState<'all' | 'mine' | 'today' | 'overdue' | 'done'>('all')
   const [taskPhotoFiles, setTaskPhotoFiles] = useState<File[]>([])
   const [removedTaskPhotoPaths, setRemovedTaskPhotoPaths] = useState<string[]>([])
 
@@ -249,11 +266,7 @@ function App() {
       .order('start_time', { nullsFirst: true })
 
     if (error) throw error
-    const mapped = (data || []).map((row: any) => ({
-      ...row,
-      assignees: (row.task_assignees || []).map((item: any) => item.profile).filter(Boolean),
-    }))
-    setPersonalTasks(mapped as Task[])
+    setPersonalTasks(mapTaskRows(data))
   }, [session])
 
   const loadAdminTasks = useCallback(async () => {
@@ -290,11 +303,7 @@ function App() {
 
     if (error) throw error
 
-    const mapped = (data || []).map((row: any) => ({
-      ...row,
-      assignees: (row.task_assignees || []).map((item: any) => item.profile).filter(Boolean),
-    }))
-    setAdminTasks(mapped as Task[])
+    setAdminTasks(mapTaskRows(data))
   }, [session, profile?.role])
 
   const loadArchivedTasks = useCallback(async () => {
@@ -314,11 +323,7 @@ function App() {
       .order('deleted_at', { ascending: false })
 
     if (error) throw error
-    const mapped = (data || []).map((row: any) => ({
-      ...row,
-      assignees: (row.task_assignees || []).map((item: any) => item.profile).filter(Boolean),
-    }))
-    setArchivedTasks(mapped as Task[])
+    setArchivedTasks(mapTaskRows(data))
   }, [session, profile?.role])
 
   const loadTasks = useCallback(async () => {
@@ -339,17 +344,13 @@ function App() {
       .order('start_time', { nullsFirst: true })
     if (error) throw error
 
-    const mapped = (data || []).map((row: any) => ({
-      ...row,
-      assignees: (row.task_assignees || []).map((item: any) => item.profile).filter(Boolean),
-    }))
-    setTasks(mapped as Task[])
+    setTasks(mapTaskRows(data))
   }, [session, weekStart, weekEnd])
 
 
   const loadShifts = useCallback(async () => {
     if (!session) { setShifts([]); return }
-    const from = toIsoDate(weekStart)
+    const from = toIsoDate(addDays(weekStart, -1))
     const to = toIsoDate(weekEnd)
     const { data, error } = await supabase
       .from('shifts')
@@ -383,7 +384,7 @@ function App() {
       return
     }
     Promise.all([loadCurrentProfile(), loadProfiles(), loadTasks(), loadPersonalTasks(), loadLeavePeriods(), loadShifts()]).catch((error) => {
-      setMessage(error.message || 'Could not load data.')
+      showError(error.message || 'Could not load data.')
     })
   }, [session, loadCurrentProfile, loadProfiles, loadTasks, loadPersonalTasks, loadLeavePeriods, loadShifts])
 
@@ -393,29 +394,41 @@ function App() {
       setAdminTasks([])
       return
     }
-    Promise.all([loadAdminTasks(), loadArchivedTasks()]).catch((error) => setMessage(error.message || 'Could not load admin data.'))
+    Promise.all([loadAdminTasks(), loadArchivedTasks()]).catch((error) => showError(error.message || 'Could not load admin data.'))
   }, [profile?.role, loadAdminTasks, loadArchivedTasks])
 
   useEffect(() => {
     if (!session) return
 
-    const syncToCurrentDate = () => {
-      const today = new Date()
-      setSelectedDate((current) => isSameDay(current, today) ? current : today)
-      Promise.all([loadTasks(), loadPersonalTasks(), loadLeavePeriods(), loadShifts()]).catch((error) => setMessage(error.message || 'Could not refresh tasks.'))
+    // Only follow the calendar when the day actually rolls over (e.g. the app stays
+    // open past midnight) and the user was looking at "today". A user browsing
+    // another day or week keeps their position.
+    const followDayRollover = () => {
+      const todayIso = toIsoDate(new Date())
+      const previousToday = lastTodayRef.current
+      if (todayIso === previousToday) return false
+      lastTodayRef.current = todayIso
+      setSelectedDate((current) => toIsoDate(current) === previousToday ? new Date() : current)
+      return true
+    }
+
+    const refresh = () => {
+      followDayRollover()
+      Promise.all([loadTasks(), loadPersonalTasks(), loadLeavePeriods(), loadShifts()]).catch((error) => showError(error.message || 'Could not refresh tasks.'))
     }
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') syncToCurrentDate()
+      if (document.visibilityState === 'visible') refresh()
     }
 
-    window.addEventListener('focus', syncToCurrentDate)
+    window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', handleVisibility)
 
-    const dateCheckTimer = window.setInterval(syncToCurrentDate, 60_000)
+    // Realtime keeps data fresh; the timer only watches for midnight.
+    const dateCheckTimer = window.setInterval(followDayRollover, 60_000)
 
     return () => {
-      window.removeEventListener('focus', syncToCurrentDate)
+      window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', handleVisibility)
       window.clearInterval(dateCheckTimer)
     }
@@ -442,6 +455,27 @@ function App() {
       supabase.removeChannel(channel)
     }
   }, [session, profile?.role, loadTasks, loadPersonalTasks, loadAdminTasks, loadArchivedTasks, loadLeavePeriods, loadShifts])
+
+  useEffect(() => {
+    if (notice?.kind !== 'success') return
+    const timer = window.setTimeout(() => setNotice(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [notice])
+
+  function showSuccess(text: string) { setNotice({ text, kind: 'success' }) }
+  function showError(text: string) { setNotice({ text, kind: 'error' }) }
+
+  /** Apply a change to a task in every local list so all views and counters agree immediately. */
+  function patchTaskEverywhere(taskId: string, change: (task: Task) => Task | null) {
+    const apply = (list: Task[]) => list.flatMap((item) => {
+      if (item.id !== taskId) return [item]
+      const next = change(item)
+      return next ? [next] : []
+    })
+    setTasks(apply)
+    setPersonalTasks(apply)
+    setAdminTasks(apply)
+  }
 
   function openNew(date = selectedDate) {
     setEditing(null)
@@ -495,23 +529,23 @@ function App() {
 
   async function deleteShift(shift: Shift): Promise<boolean> {
     if (!window.confirm(`Delete ${shift.shift_type === 'duty' ? 'Duty' : 'Stand By'} for ${shift.profile?.username || 'this employee'} on ${shift.start_date}?`)) return false
-    setMessage('')
+    setNotice(null)
     const previous = shifts
     setShifts((current) => current.filter((item) => item.id !== shift.id))
     const { error } = await supabase.from('shifts').delete().eq('id', shift.id)
     if (error) {
       setShifts(previous)
-      setMessage(error.message || 'Could not delete Duty / Stand By.')
+      showError(error.message || 'Could not delete Duty / Stand By.')
       return false
     }
-    setMessage(`${shift.shift_type === 'duty' ? 'Duty' : 'Stand By'} deleted.`)
+    showSuccess(`${shift.shift_type === 'duty' ? 'Duty' : 'Stand By'} deleted.`)
     return true
   }
 
   async function saveShift(event: FormEvent) {
     event.preventDefault()
     if (!profile || saving) return
-    setMessage('')
+    setNotice(null)
     setSaving(true)
     try {
       const normalizedShift = {
@@ -552,9 +586,9 @@ function App() {
       await loadShifts()
       setShiftOpen(false)
       setEditingShift(null)
-      setMessage(`${shiftForm.shift_type === 'duty' ? 'Duty' : 'Stand By'} ${editingShift ? 'updated' : 'saved'}.`)
+      showSuccess(`${shiftForm.shift_type === 'duty' ? 'Duty' : 'Stand By'} ${editingShift ? 'updated' : 'saved'}.`)
     } catch (error: any) {
-      setMessage(error.message || 'Could not save Duty / Stand By.')
+      showError(error.message || 'Could not save Duty / Stand By.')
     } finally {
       setSaving(false)
     }
@@ -571,12 +605,13 @@ function App() {
       end_date: task.end_date || task.task_date,
       start_time: task.start_time?.slice(0, 5) || '',
       end_time: task.end_time?.slice(0, 5) || '',
-      ends_next_day: (task.end_date || task.task_date) === addIsoDays(task.task_date, 1),
+      multi_day: (task.end_date || task.task_date) !== task.task_date,
       status: task.status,
       priority: task.priority,
       task_kind: task.task_kind || 'task',
       owner_id: task.owner_id || '',
-      assignee_ids: task.assignees?.map((item) => item.id) || [],
+      // Owner first, so "first assigned = responsible" survives a round trip.
+      assignee_ids: [...new Set([...(task.owner_id ? [task.owner_id] : []), ...(task.assignees?.map((item) => item.id) || [])])],
     })
     setFormOpen(true)
   }
@@ -584,25 +619,28 @@ function App() {
   async function saveTask(event: FormEvent) {
     event.preventDefault()
     if (!profile || saving) return
-    setMessage('')
+    setNotice(null)
     if (!form.title.trim()) {
-      setMessage('Title is required.')
+      showError('Title is required.')
       return
     }
-    if (form.end_date < form.task_date) { setMessage('End date cannot be before start date.'); return }
+    const endDate = form.multi_day ? form.end_date : form.task_date
+    if (endDate < form.task_date) { showError('End date cannot be before start date.'); return }
+    if (!form.multi_day && form.start_time && form.end_time && form.end_time <= form.start_time) { showError('End time must be after start time. Use “Ends on a later day” for overnight tasks.'); return }
     setSaving(true)
 
     const payload = {
       title: form.title.trim(),
       description: form.description.trim() || null,
       task_date: form.task_date,
-      end_date: form.end_date,
+      end_date: endDate,
       start_time: form.start_time || null,
       end_time: form.end_time || null,
       status: form.status,
       priority: form.priority,
       task_kind: 'task',
-      owner_id: form.owner_id || null,
+      // The first assigned person is the owner (the person responsible).
+      owner_id: form.assignee_ids[0] || null,
     }
 
     try {
@@ -656,7 +694,7 @@ function App() {
 
         if (removedTaskPhotoPaths.length) {
           const { error: removeStorageError } = await supabase.storage.from('task-images').remove(removedTaskPhotoPaths)
-          if (removeStorageError) setMessage(`Task saved, but old photo cleanup failed: ${removeStorageError.message}`)
+          if (removeStorageError) showError(`Task saved, but old photo cleanup failed: ${removeStorageError.message}`)
         }
       } catch (photoError) {
         if (uploadedPaths.length) await supabase.storage.from('task-images').remove(uploadedPaths)
@@ -665,9 +703,9 @@ function App() {
 
       await Promise.all([loadTasks(), loadPersonalTasks(), profile.role === 'admin' ? loadAdminTasks() : Promise.resolve()])
       setFormOpen(false)
-      setMessage(editing ? 'Task changes saved.' : 'Task created.')
+      showSuccess(editing ? 'Task changes saved.' : 'Task created.')
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Task could not be saved.')
+      showError(error instanceof Error ? error.message : 'Task could not be saved.')
     } finally {
       setSaving(false)
     }
@@ -695,8 +733,8 @@ function App() {
   async function saveLeave(event: FormEvent) {
     event.preventDefault()
     if (!profile || saving) return
-    if (!leaveForm.profile_id) { setMessage('Select an employee.'); return }
-    if (leaveForm.end_date < leaveForm.start_date) { setMessage('Leave end date cannot be before start date.'); return }
+    if (!leaveForm.profile_id) { showError('Select an employee.'); return }
+    if (leaveForm.end_date < leaveForm.start_date) { showError('Leave end date cannot be before start date.'); return }
     setSaving(true)
     const payload = {
       profile_id: leaveForm.profile_id,
@@ -709,11 +747,11 @@ function App() {
       ? await supabase.from('leave_periods').update(payload).eq('id', editingLeave.id)
       : await supabase.from('leave_periods').insert({ ...payload, created_by: profile.id })
     setSaving(false)
-    if (error) { setMessage(error.message); return }
+    if (error) { showError(error.message); return }
     await loadLeavePeriods()
     setLeaveOpen(false)
     setEditingLeave(null)
-    setMessage(editingLeave ? 'Leave period updated.' : 'Leave period created.')
+    showSuccess(editingLeave ? 'Leave period updated.' : 'Leave period created.')
   }
 
   async function deleteLeave(leave: LeavePeriod) {
@@ -726,30 +764,30 @@ function App() {
     const { error } = await supabase.from('leave_periods').delete().eq('id', leave.id)
     if (error) {
       setLeavePeriods(previous)
-      setMessage(error.message)
+      showError(error.message)
       return
     }
-    setMessage('Leave period deleted.')
+    showSuccess('Leave period deleted.')
   }
 
   async function quickStatus(task: Task, status: TaskStatus) {
     const previousStatus = task.status
-    setTasks((current) => current.map((item) => item.id === task.id ? { ...item, status } : item))
+    patchTaskEverywhere(task.id, (item) => ({ ...item, status }))
 
     const { error } = await supabase.from('tasks').update({ status }).eq('id', task.id)
     if (error) {
-      setTasks((current) => current.map((item) => item.id === task.id ? { ...item, status: previousStatus } : item))
-      setMessage(error.message)
+      patchTaskEverywhere(task.id, (item) => ({ ...item, status: previousStatus }))
+      showError(error.message)
       return
     }
-    setMessage('Task updated.')
+    showSuccess(status === 'completed' ? `“${task.title}” completed.` : status === 'in_progress' ? `“${task.title}” started.` : 'Task updated.')
   }
 
-  async function removeTask(task: Task) {
-    if (!window.confirm(`Move "${task.title}" to trash?`)) return
+  async function removeTask(task: Task): Promise<boolean> {
+    if (!window.confirm(`Move "${task.title}" to trash?`)) return false
 
     // Optimistic update: remove the card immediately instead of waiting for Realtime/refetch.
-    setTasks((current) => current.filter((item) => item.id !== task.id))
+    patchTaskEverywhere(task.id, () => null)
 
     const { error } = await supabase
       .from('tasks')
@@ -757,11 +795,14 @@ function App() {
       .eq('id', task.id)
 
     if (error) {
-      await loadTasks()
-      setMessage(error.message)
-      return
+      await Promise.all([loadTasks(), loadPersonalTasks()])
+      showError(error.message)
+      return false
     }
-    setMessage('Task moved to trash.')
+    setFormOpen(false)
+    showSuccess('Task moved to trash.')
+    if (profile?.role === 'admin') loadArchivedTasks()
+    return true
   }
 
   async function restoreTask(task: Task) {
@@ -770,232 +811,256 @@ function App() {
       .update({ deleted_at: null, deleted_by: null })
       .eq('id', task.id)
     if (error) {
-      setMessage(error.message)
+      showError(error.message)
       return
     }
     setArchivedTasks((current) => current.filter((item) => item.id !== task.id))
-    await Promise.all([loadTasks(), loadAdminTasks()])
-    setMessage('Task restored.')
+    await Promise.all([loadTasks(), loadPersonalTasks(), loadAdminTasks()])
+    showSuccess('Task restored.')
   }
 
   async function permanentlyDeleteTask(task: Task) {
     if (!window.confirm(`Permanently delete "${task.title}"? This cannot be undone.`)) return
     const { error } = await supabase.from('tasks').delete().eq('id', task.id)
     if (error) {
-      setMessage(error.message)
+      showError(error.message)
       return
     }
     const imagePaths = taskImagePaths(task)
     if (imagePaths.length) {
       const { error: storageError } = await supabase.storage.from('task-images').remove(imagePaths)
-      if (storageError) setMessage(`Task deleted, but photo cleanup failed: ${storageError.message}`)
+      if (storageError) showError(`Task deleted, but photo cleanup failed: ${storageError.message}`)
     }
     setArchivedTasks((current) => current.filter((item) => item.id !== task.id))
-    if (!imagePaths.length) setMessage('Task permanently deleted.')
+    if (!imagePaths.length) showSuccess('Task permanently deleted.')
   }
 
   if (loading) return <div className="splash">Loading…</div>
   if (!session) return <Login users={USERS} />
 
   const todayIso = toIsoDate(new Date())
-  const normalizedQuery = searchQuery.trim().toLowerCase()
-  const filteredTasks = tasks.filter((task) => {
-    const matchesSearch = !normalizedQuery || [
-      task.title,
-      task.description || '',
-      task.owner?.username || '',
-      ...(task.assignees?.map((item) => item.username) || []),
-    ].some((value) => value.toLowerCase().includes(normalizedQuery))
-
-    if (!matchesSearch) return false
-    if (filter === 'mine') return task.owner_id === profile?.id || task.assignees?.some((item) => item.id === profile?.id)
-    if (filter === 'today') return taskOccursOnDate(task, todayIso)
-    if (filter === 'overdue') return !['completed', 'cancelled'].includes(task.status) && task.end_date < todayIso
-    if (filter === 'done') return task.status === 'completed'
-    return true
-  })
   const selectedIso = toIsoDate(selectedDate)
-  const dayTasks = filteredTasks.filter((task) => taskOccursOnDate(task, selectedIso))
-  const dayLeaves = leavePeriods.filter((leave) => leave.start_date <= selectedIso && leave.end_date >= selectedIso)
-  const mine = filteredTasks.filter(
-    (task) => task.owner_id === profile?.id || task.assignees?.some((item) => item.id === profile?.id),
-  )
-  const myVisibleTasks = personalTasks.filter(
-    (task) => task.owner_id === profile?.id || task.assignees?.some((item) => item.id === profile?.id),
-  )
-  const myDayStats = {
-    today: myVisibleTasks.filter((task) => taskOccursOnDate(task, todayIso) && !['completed', 'cancelled'].includes(task.status)).length,
-    overdue: myVisibleTasks.filter((task) => task.end_date < todayIso && !['completed', 'cancelled'].includes(task.status)).length,
-    completedToday: myVisibleTasks.filter((task) => taskOccursOnDate(task, todayIso) && task.status === 'completed').length,
-    nextTask: myVisibleTasks
-      .filter((task) => task.task_date >= todayIso && !['completed', 'cancelled'].includes(task.status))
-      .sort((a, b) => `${a.task_date} ${a.start_time || '23:59'}`.localeCompare(`${b.task_date} ${b.start_time || '23:59'}`))[0] || null,
+  const isViewingToday = selectedIso === todayIso
+  const isCurrentWeek = toIsoDate(weekStart) === toIsoDate(startOfWeek(new Date()))
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+  const matchesSearch = (task: Task) => !normalizedQuery || [
+    task.title,
+    task.description || '',
+    task.owner?.username || '',
+    ...(task.assignees?.map((item) => item.username) || []),
+  ].some((value) => value.toLowerCase().includes(normalizedQuery))
+  const matches = (task: Task) => matchesSearch(task) && (scope === 'all' || isMineTask(task, profile?.id))
+  // Active tasks first (by time), finished ones sink to the bottom.
+  const byActiveThenTime = (a: Task, b: Task) => Number(!ACTIVE(a)) - Number(!ACTIVE(b)) || (a.start_time || '').localeCompare(b.start_time || '')
+
+  const filteredWeekTasks = tasks.filter(matches)
+  const dayTasks = filteredWeekTasks.filter((task) => taskOccursOnDate(task, selectedIso)).sort(byActiveThenTime)
+  const overdueTasks = personalTasks.filter((task) => ACTIVE(task) && task.end_date < todayIso && matches(task)).sort(sortByStart)
+
+  const myAllTasks = personalTasks.filter((task) => isMineTask(task, profile?.id))
+  const myOpenToday = myAllTasks.filter((task) => ACTIVE(task) && taskOccursOnDate(task, todayIso))
+  const myOverdue = myAllTasks.filter((task) => ACTIVE(task) && task.end_date < todayIso)
+  const myDoneToday = myAllTasks.filter((task) => task.status === 'completed' && taskOccursOnDate(task, todayIso))
+  const myNext = myAllTasks
+    .filter((task) => ACTIVE(task) && task.end_date >= todayIso)
+    .sort((a, b) => `${a.task_date} ${a.start_time || '23:59'}`.localeCompare(`${b.task_date} ${b.start_time || '23:59'}`))[0] || null
+
+  const myListTasks = myAllTasks.filter(matchesSearch)
+  const myLists = {
+    overdue: myListTasks.filter((task) => ACTIVE(task) && task.end_date < todayIso).sort(sortByStart),
+    today: myListTasks.filter((task) => ACTIVE(task) && task.end_date >= todayIso && taskOccursOnDate(task, todayIso)).sort(sortByStart),
+    upcoming: myListTasks.filter((task) => ACTIVE(task) && task.task_date > todayIso).sort(sortByStart),
+    done: myListTasks.filter((task) => !ACTIVE(task)).sort((a, b) => b.end_date.localeCompare(a.end_date)).slice(0, 30),
   }
+
+  const dayShifts = shifts.filter((shift) => shift.start_date === selectedIso)
+  const dayLeaves = leavePeriods.filter((leave) => leave.start_date <= selectedIso && leave.end_date >= selectedIso)
+  const teamDay = {
+    duty: dayShifts.filter((shift) => shift.shift_type === 'duty'),
+    standby: dayShifts.filter((shift) => shift.shift_type === 'standby'),
+    leave: dayLeaves,
+    present: Math.max(0, profiles.length - new Set(dayLeaves.map((leave) => leave.profile_id)).size),
+  }
+
   const adminStats = profile?.role === 'admin' ? {
-    active: adminTasks.filter((task) => !['completed', 'cancelled'].includes(task.status)).length,
-    completedToday: adminTasks.filter((task) => task.status === 'completed' && task.task_date === todayIso).length,
-    overdue: adminTasks.filter((task) => !['completed', 'cancelled'].includes(task.status) && task.end_date < todayIso).length,
-    thisWeek: tasks.length,
+    active: adminTasks.filter(ACTIVE).length,
+    overdue: adminTasks.filter((task) => ACTIVE(task) && task.end_date < todayIso).length,
+    thisWeek: tasks.filter(ACTIVE).length,
   } : null
-  const selectedTeamDateIso = selectedIso
-  const teamDayTasks = tasks.filter((task) => taskOccursOnDate(task, selectedTeamDateIso) && !['completed', 'cancelled'].includes(task.status))
-  const teamDayShifts = shifts.filter((shift) => shift.start_date === selectedTeamDateIso)
-  const teamDayLeaves = leavePeriods.filter((leave) => leave.start_date <= selectedTeamDateIso && leave.end_date >= selectedTeamDateIso)
-  const teamDayStats = {
-    activeTasks: teamDayTasks.length,
-    duty: teamDayShifts.filter((shift) => shift.shift_type === 'duty'),
-    standby: teamDayShifts.filter((shift) => shift.shift_type === 'standby'),
-    leave: teamDayLeaves,
-    present: Math.max(0, profiles.length - new Set(teamDayLeaves.map((leave) => leave.profile_id)).size),
+
+  const showDateNav = view === 'day' || view === 'week' || (view === 'team' && teamTab === 'board')
+  const stepDays = view === 'day' ? 1 : 7
+  const atCurrent = view === 'day' ? isViewingToday : isCurrentWeek
+  const title = view === 'day'
+    ? (isViewingToday ? 'Today' : formatLongDay(selectedDate))
+    : view === 'week' || view === 'team' ? formatWeekRange(weekStart, weekEnd) : 'My Tasks'
+  const eyebrow = view === 'day' ? (isViewingToday ? formatLongDay(selectedDate) : 'Day') : view === 'week' ? 'Week' : view === 'team' ? 'Team' : 'IMP Weekly Board'
+
+  const taskListProps = { todayIso, onEdit: openEdit, onStatus: quickStatus }
+
+  function goTo(next: typeof view) {
+    setView(next)
+    window.scrollTo({ top: 0 })
   }
 
   return (
     <div className="app-shell">
       <header className="topbar">
         <div>
-          <div className="eyebrow">IMP WEEKLY BOARD</div>
-          <h1>{view === 'day' ? formatLongDay(selectedDate) : view === 'week' ? formatWeekRange(weekStart, weekEnd) : view === 'mine' ? 'My Tasks' : view === 'board' ? `Board · ${formatWeekRange(weekStart, weekEnd)}` : 'Leave'}</h1>
+          <div className="eyebrow">{eyebrow}</div>
+          <h1>{title}</h1>
         </div>
-        <button className="icon-button" onClick={() => supabase.auth.signOut()} aria-label="Sign out">
-          <LogOut size={20} />
+        <button className="icon-button" onClick={() => supabase.auth.signOut()} aria-label={`Sign out ${profile?.username || ''}`} title="Sign out">
+          <LogOut size={19} />
         </button>
       </header>
 
-      {message && (
-        <div className="notice">
-          <CircleAlert size={18} />
-          <span>{message}</span>
-          <button onClick={() => setMessage('')}><X size={18} /></button>
+      {notice && (
+        <div className={`notice notice-${notice.kind}`} role={notice.kind === 'error' ? 'alert' : 'status'}>
+          {notice.kind === 'error' ? <CircleAlert size={18} /> : <Check size={18} />}
+          <span>{notice.text}</span>
+          <button onClick={() => setNotice(null)} aria-label="Dismiss"><X size={18} /></button>
         </div>
       )}
 
-      {(view === 'day' || view === 'week' || view === 'board') && (
+      {showDateNav && (
         <div className="date-nav">
-          <button onClick={() => setSelectedDate(addDays(selectedDate, view === 'week' || view === 'board' ? -7 : -1))}>
+          <button onClick={() => setSelectedDate(addDays(selectedDate, -stepDays))} aria-label={view === 'day' ? 'Previous day' : 'Previous week'}>
             <ChevronLeft />
           </button>
-          <button className="today-button" onClick={() => setSelectedDate(new Date())}>Today</button>
-          <button onClick={() => setSelectedDate(addDays(selectedDate, view === 'week' || view === 'board' ? 7 : 1))}>
+          <button className={`today-button ${atCurrent ? 'is-current' : ''}`} onClick={() => setSelectedDate(new Date())} disabled={atCurrent}>
+            {atCurrent ? (view === 'day' ? formatDay(selectedDate) : 'This week') : (view === 'day' ? 'Back to today' : 'Back to this week')}
+          </button>
+          <button onClick={() => setSelectedDate(addDays(selectedDate, stepDays))} aria-label={view === 'day' ? 'Next day' : 'Next week'}>
             <ChevronRight />
           </button>
         </div>
       )}
 
-      {profile && view !== 'leave' && view !== 'board' && <MyDayDashboard username={profile.username} stats={myDayStats} />}
-
-      {view === 'day' && (
-        <TeamDayDashboard
-          date={selectedDate}
-          stats={teamDayStats}
-        />
-      )}
-
-      {adminStats && view !== 'leave' && view !== 'board' && (
-        <AdminDashboard
-          stats={adminStats}
-          profiles={profiles}
-          weekTasks={tasks}
-        />
-      )}
-
-      {view !== 'leave' && view !== 'board' && <section className="task-tools" aria-label="Task filters">
-        <label className="search-box">
-          <Search size={18} />
-          <input
-            value={searchQuery}
-            onChange={(event) => setSearchQuery(event.target.value)}
-            placeholder="Search tasks..."
-            aria-label="Search tasks"
-          />
-          {searchQuery && <button type="button" onClick={() => setSearchQuery('')} aria-label="Clear search"><X size={16} /></button>}
-        </label>
-        <div className="filter-chips">
-          {([
-            ['all', 'All'],
-            ['mine', 'Mine'],
-            ['today', 'Today'],
-            ['overdue', 'Overdue'],
-            ['done', 'Done'],
-          ] as const).map(([value, label]) => (
-            <button key={value} className={filter === value ? 'active' : ''} onClick={() => setFilter(value)}>{label}</button>
-          ))}
-          {profile?.role === 'admin' && (
-            <button className="archive-button" onClick={() => setArchiveOpen(true)}>
-              <ArchiveRestore size={15} /> Archive {archivedTasks.length ? `(${archivedTasks.length})` : ''}
-            </button>
-          )}
-        </div>
-      </section>}
-
       <main>
         {view === 'day' && (<>
-          <LeaveList leaves={dayLeaves} />
-          <TaskList tasks={dayTasks} selectedDate={selectedIso} onEdit={openEdit} onStatus={quickStatus} onDelete={removeTask} />
+          {isViewingToday && profile && (
+            <TodaySummary
+              openToday={myOpenToday.length}
+              overdue={myOverdue.length}
+              doneToday={myDoneToday.length}
+              next={myNext}
+              todayIso={todayIso}
+              onOpenMine={() => goTo('mine')}
+              onOpenTask={openEdit}
+            />
+          )}
+          <TeamStrip day={teamDay} onOpen={() => { setTeamTab('board'); goTo('team') }} />
+          <TaskToolbar query={searchQuery} setQuery={setSearchQuery} scope={scope} setScope={setScope} />
+
+          {isViewingToday && overdueTasks.length > 0 && (
+            <TaskSection title="Overdue" count={overdueTasks.length} tone="danger">
+              <TaskList tasks={overdueTasks} showDate {...taskListProps} />
+            </TaskSection>
+          )}
+
+          <TaskSection title={isViewingToday ? 'Today' : formatDay(selectedDate)} count={dayTasks.filter(ACTIVE).length}>
+            {dayTasks.length
+              ? <TaskList tasks={dayTasks} selectedDate={selectedIso} {...taskListProps} />
+              : <EmptyState text={normalizedQuery || scope === 'mine' ? 'No matching tasks.' : 'Nothing scheduled for this day.'} action={<button className="secondary-button" onClick={() => openNew()}><Plus size={17} /> Add task</button>} />}
+          </TaskSection>
         </>)}
 
-        {view === 'week' && (
+        {view === 'week' && (<>
+          <TaskToolbar query={searchQuery} setQuery={setSearchQuery} scope={scope} setScope={setScope} />
           <div className="week-strip">
             {Array.from({ length: 7 }, (_, index) => {
               const date = addDays(weekStart, index)
               const dateIso = toIsoDate(date)
-              const items = filteredTasks.filter((task) => taskOccursOnDate(task, dateIso))
+              const items = filteredWeekTasks.filter((task) => taskOccursOnDate(task, dateIso)).sort(byActiveThenTime)
               const leaves = leavePeriods.filter((leave) => leave.start_date <= dateIso && leave.end_date >= dateIso)
+              const isToday = dateIso === todayIso
+              const isPast = dateIso < todayIso
               return (
-                <section className={`day-section ${isSameDay(date, new Date()) ? 'is-today' : ''}`} key={toIsoDate(date)}>
-                  <button className="day-heading" onClick={() => { setSelectedDate(date); setView('day') }}>
-                    <span>{formatDay(date)}{isSameDay(date, new Date()) && <em>Today</em>}</span>
-                    <strong>{items.length}</strong>
-                  </button>
-                  <LeaveList leaves={leaves} compact />
-                    <TaskList tasks={items} selectedDate={dateIso} compact onEdit={openEdit} onStatus={quickStatus} onDelete={removeTask} />
-                  <button className="add-inline" onClick={() => openNew(date)}><Plus size={17} /> Add task</button>
+                <section className={`day-section ${isToday ? 'is-today' : ''} ${isPast ? 'is-past' : ''} ${items.length ? '' : 'is-empty'}`} key={dateIso}>
+                  <div className="day-heading">
+                    <button className="day-heading-title" onClick={() => { setSelectedDate(date); goTo('day') }}>
+                      <span>{formatDay(date)}</span>
+                      {isToday && <em>Today</em>}
+                      {items.some(ACTIVE) && <strong title="Open tasks">{items.filter(ACTIVE).length}</strong>}
+                    </button>
+                    {!items.length && <span className="day-empty-label">No tasks</span>}
+                    <button className="day-add" onClick={() => openNew(date)} aria-label={`Add task on ${formatLongDay(date)}`}><Plus size={18} /></button>
+                  </div>
+                  {leaves.length > 0 && <div className="day-leave-line"><Palmtree size={14} /> On leave: {leaves.map((leave) => leave.profile?.username).filter(Boolean).join(', ')}</div>}
+                  {items.length > 0 && <TaskList tasks={items} selectedDate={dateIso} compact {...taskListProps} />}
                 </section>
               )
             })}
           </div>
-        )}
+        </>)}
 
-        {view === 'mine' && (
-          <TaskList tasks={mine} onEdit={openEdit} onStatus={quickStatus} onDelete={removeTask} />
-        )}
+        {view === 'mine' && (<>
+          <TaskToolbar query={searchQuery} setQuery={setSearchQuery} />
+          {myLists.overdue.length > 0 && <TaskSection title="Overdue" count={myLists.overdue.length} tone="danger"><TaskList tasks={myLists.overdue} showDate {...taskListProps} /></TaskSection>}
+          <TaskSection title="Today" count={myLists.today.length}>
+            {myLists.today.length ? <TaskList tasks={myLists.today} selectedDate={todayIso} {...taskListProps} /> : <EmptyState text="Nothing left for today." />}
+          </TaskSection>
+          <TaskSection title="Upcoming" count={myLists.upcoming.length}>
+            {myLists.upcoming.length ? <TaskList tasks={myLists.upcoming} showDate {...taskListProps} /> : <EmptyState text="No upcoming tasks." />}
+          </TaskSection>
+          {myLists.done.length > 0 && (
+            <details className="done-section">
+              <summary><span>Completed & cancelled</span><span className="section-count">{myLists.done.length}</span><ChevronDown size={18} /></summary>
+              <TaskList tasks={myLists.done} showDate compact {...taskListProps} />
+            </details>
+          )}
+        </>)}
 
-        {view === 'board' && (
-          <PlanningBoard
-            profiles={profiles}
-            tasks={tasks}
-            leaves={leavePeriods}
-            shifts={shifts}
-            weekStart={weekStart}
-            onAssign={openNewFor}
-            onAddShift={openShiftFor}
-            onEditShift={editShift}
-            onDeleteShift={deleteShift}
-            onEdit={openEdit}
-          />
-        )}
+        {view === 'team' && (<>
+          <div className="segmented team-tabs" role="tablist" aria-label="Team view">
+            <button role="tab" aria-selected={teamTab === 'board'} className={teamTab === 'board' ? 'active' : ''} onClick={() => setTeamTab('board')}>Planning board</button>
+            <button role="tab" aria-selected={teamTab === 'leave'} className={teamTab === 'leave' ? 'active' : ''} onClick={() => setTeamTab('leave')}>Leave</button>
+          </div>
 
-        {view === 'leave' && (
-          <LeavePage leaves={leavePeriods} onAdd={() => openLeave()} onEdit={editLeave} onDelete={deleteLeave} canDelete={profile?.role === 'admin'} />
-        )}
+          {teamTab === 'board' && (<>
+            {adminStats && (
+              <AdminSummary
+                stats={adminStats}
+                archivedCount={archivedTasks.length}
+                onOpenArchive={() => setArchiveOpen(true)}
+              />
+            )}
+            <PlanningBoard
+              profiles={profiles}
+              tasks={tasks}
+              leaves={leavePeriods}
+              shifts={shifts}
+              weekStart={weekStart}
+              onAssign={openNewFor}
+              onAddShift={openShiftFor}
+              onEditShift={editShift}
+              onDeleteShift={deleteShift}
+              onEdit={openEdit}
+            />
+          </>)}
+
+          {teamTab === 'leave' && (
+            <LeavePage leaves={leavePeriods} onAdd={() => openLeave()} onEdit={editLeave} onDelete={deleteLeave} canDelete={profile?.role === 'admin'} />
+          )}
+        </>)}
       </main>
 
-      <div className="fab-stack">{view === 'board' ? null : view === 'leave' ? <button className="fab leave-fab" onClick={() => openLeave()} aria-label="Add leave"><Palmtree /></button> : <button className="fab" onClick={() => openNew()} aria-label="Add task"><Plus /></button>}</div>
+      {view !== 'team' && <button className="fab" onClick={() => openNew(view === 'day' ? selectedDate : new Date())} aria-label="Add task"><Plus /></button>}
 
       <nav className="bottom-nav">
-        <button className={view === 'day' ? 'active' : ''} onClick={() => setView('day')}>
-          <CalendarDays size={20} /><span>Today</span>
+        <button className={view === 'day' ? 'active' : ''} onClick={() => goTo('day')} aria-current={view === 'day' ? 'page' : undefined}>
+          <CalendarDays size={21} /><span>Today</span>
         </button>
-        <button className={view === 'week' ? 'active' : ''} onClick={() => setView('week')}>
-          <RefreshCw size={20} /><span>Week</span>
+        <button className={view === 'mine' ? 'active' : ''} onClick={() => goTo('mine')} aria-current={view === 'mine' ? 'page' : undefined}>
+          <UserRound size={21} /><span>My Tasks</span>
+          {myOverdue.length > 0 && <i className="nav-badge" aria-label={`${myOverdue.length} overdue`}>{myOverdue.length}</i>}
         </button>
-        <button className={view === 'mine' ? 'active' : ''} onClick={() => setView('mine')}>
-          <UserRound size={20} /><span>My Tasks</span>
+        <button className={view === 'week' ? 'active' : ''} onClick={() => goTo('week')} aria-current={view === 'week' ? 'page' : undefined}>
+          <CalendarRange size={21} /><span>Week</span>
         </button>
-        <button className={view === 'board' ? 'active' : ''} onClick={() => setView('board')}>
-          <LayoutGrid size={20} /><span>Board</span>
-        </button>
-        <button className={view === 'leave' ? 'active' : ''} onClick={() => setView('leave')}>
-          <Palmtree size={20} /><span>Leave</span>
+        <button className={view === 'team' ? 'active' : ''} onClick={() => goTo('team')} aria-current={view === 'team' ? 'page' : undefined}>
+          <UsersRound size={21} /><span>Team</span>
         </button>
       </nav>
 
@@ -1016,6 +1081,7 @@ function App() {
           editing={editing}
           onClose={() => setFormOpen(false)}
           onSubmit={saveTask}
+          onDelete={editing ? () => removeTask(editing) : undefined}
           saving={saving}
           photoFiles={taskPhotoFiles}
           setPhotoFiles={setTaskPhotoFiles}
@@ -1031,176 +1097,121 @@ function App() {
   )
 }
 
-function MyDayDashboard({
-  username,
-  stats,
-}: {
-  username: string
-  stats: { today: number; overdue: number; completedToday: number; nextTask: Task | null }
-}) {
-  const nextLabel = stats.nextTask
-    ? `${stats.nextTask.task_date === toIsoDate(new Date()) ? 'Today' : stats.nextTask.task_date}${stats.nextTask.start_time ? ` · ${stats.nextTask.start_time.slice(0, 5)}` : ''}`
-    : 'No upcoming tasks'
-
+/** Backdrop + Escape handling shared by every sheet. Forms opt out of backdrop dismissal so typed data is not lost by a stray tap. */
+function Modal({ onClose, dismissOnBackdrop = false, children }: { onClose: () => void; dismissOnBackdrop?: boolean; children: ReactNode }) {
+  useEffect(() => {
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [onClose])
   return (
-    <section className="my-day-dashboard" aria-label="My day summary">
-      <div className="dashboard-heading">
-        <div>
-          <span>MY DAY</span>
-          <h2>Hello, {username}</h2>
-        </div>
-        <CalendarDays size={22} />
-      </div>
-      <div className="my-day-grid">
-        <div className="my-day-stat">
-          <CalendarDays size={18} />
-          <strong>{stats.today}</strong>
-          <span>Today</span>
-        </div>
-        <div className={`my-day-stat ${stats.overdue ? 'stat-warning' : ''}`}>
-          <Clock3 size={18} />
-          <strong>{stats.overdue}</strong>
-          <span>Overdue</span>
-        </div>
-        <div className="my-day-stat">
-          <Check size={18} />
-          <strong>{stats.completedToday}</strong>
-          <span>Done today</span>
-        </div>
-      </div>
-      <div className="next-task-card">
-        <div>
-          <span>NEXT TASK</span>
-          <strong>{stats.nextTask?.title || 'You are clear'}</strong>
-          <small>{nextLabel}</small>
-        </div>
-        <ChevronRight size={20} />
-      </div>
+    <div className="modal-backdrop" onMouseDown={(event) => { if (dismissOnBackdrop && event.target === event.currentTarget) onClose() }}>
+      {children}
+    </div>
+  )
+}
+
+function EmptyState({ text, action }: { text: string; action?: ReactNode }) {
+  return <div className="empty-state"><span>{text}</span>{action}</div>
+}
+
+function TaskSection({ title, count, tone, children }: { title: string; count?: number; tone?: 'danger'; children: ReactNode }) {
+  return (
+    <section className={`task-section ${tone ? `tone-${tone}` : ''}`}>
+      <h2 className="section-title"><span>{title}</span>{count !== undefined && <span className="section-count">{count}</span>}</h2>
+      {children}
     </section>
   )
 }
 
-function TeamDayDashboard({
-  date,
-  stats,
-}: {
-  date: Date
-  stats: {
-    activeTasks: number
-    duty: Shift[]
-    standby: Shift[]
-    leave: LeavePeriod[]
-    present: number
-  }
+function TaskToolbar({ query, setQuery, scope, setScope }: {
+  query: string
+  setQuery: (value: string) => void
+  scope?: 'all' | 'mine'
+  setScope?: (value: 'all' | 'mine') => void
 }) {
-  const isToday = isSameDay(date, new Date())
-  const dutyNames = stats.duty.map((shift) => shift.profile?.username).filter(Boolean).join(', ') || 'None'
-  const standbyNames = stats.standby.map((shift) => shift.profile?.username).filter(Boolean).join(', ') || 'None'
-  const leaveNames = stats.leave.map((leave) => leave.profile?.username).filter(Boolean).join(', ') || 'None'
-
   return (
-    <section className="team-day-dashboard" aria-label="Team day summary">
-      <div className="dashboard-heading team-day-heading">
-        <div>
-          <span>{isToday ? 'TEAM TODAY' : 'TEAM DAY'}</span>
-          <h2>{formatLongDay(date)}</h2>
+    <section className="task-tools" aria-label="Task filters">
+      <label className="search-box">
+        <Search size={18} />
+        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search tasks or IMP…" aria-label="Search tasks" />
+        {query && <button type="button" onClick={() => setQuery('')} aria-label="Clear search"><X size={16} /></button>}
+      </label>
+      {scope && setScope && (
+        <div className="segmented scope-switch" aria-label="Show tasks for">
+          <button type="button" className={scope === 'all' ? 'active' : ''} aria-pressed={scope === 'all'} onClick={() => setScope('all')}>Everyone</button>
+          <button type="button" className={scope === 'mine' ? 'active' : ''} aria-pressed={scope === 'mine'} onClick={() => setScope('mine')}>Mine</button>
         </div>
-        <UsersRound size={22} />
-      </div>
-      <div className="team-day-grid">
-        <div className="team-day-stat">
-          <UsersRound size={17} />
-          <strong>{stats.present}</strong>
-          <span>Present</span>
-        </div>
-        <div className="team-day-stat">
-          <ClipboardList size={17} />
-          <strong>{stats.activeTasks}</strong>
-          <span>Active tasks</span>
-        </div>
-        <div className="team-day-stat duty-stat">
-          <strong>{stats.duty.length}</strong>
-          <span>Duty</span>
-        </div>
-        <div className="team-day-stat standby-stat">
-          <strong>{stats.standby.length}</strong>
-          <span>Stand By</span>
-        </div>
-        <div className="team-day-stat leave-stat">
-          <Palmtree size={17} />
-          <strong>{stats.leave.length}</strong>
-          <span>Leave</span>
-        </div>
-      </div>
-      <div className="team-day-details">
-        <div><span className="team-dot duty-dot" /><strong>Duty</strong><small>{dutyNames}</small></div>
-        <div><span className="team-dot standby-dot" /><strong>Stand By</strong><small>{standbyNames}</small></div>
-        <div><span className="team-dot leave-dot" /><strong>Leave</strong><small>{leaveNames}</small></div>
-      </div>
+      )}
     </section>
   )
 }
 
-function AdminDashboard({
-  stats,
-  profiles,
-  weekTasks,
-}: {
-  stats: { active: number; completedToday: number; overdue: number; thisWeek: number }
-  profiles: Profile[]
-  weekTasks: Task[]
+function TodaySummary({ openToday, overdue, doneToday, next, todayIso, onOpenMine, onOpenTask }: {
+  openToday: number
+  overdue: number
+  doneToday: number
+  next: Task | null
+  todayIso: string
+  onOpenMine: () => void
+  onOpenTask: (task: Task) => void
 }) {
-  const tasksPerEmployee = profiles
-    .map((person) => ({
-      username: person.username,
-      count: weekTasks.filter(
-        (task) => task.owner_id === person.id || task.assignees?.some((assignee) => assignee.id === person.id),
-      ).length,
-    }))
-    .filter((person) => person.count > 0)
-    .sort((a, b) => b.count - a.count || a.username.localeCompare(b.username))
-
+  const nextWhen = next
+    ? `${next.task_date <= todayIso ? 'Today' : formatShortDate(next.task_date)}${next.start_time ? ` · ${next.start_time.slice(0, 5)}` : ''}`
+    : ''
   return (
-    <section className="admin-dashboard" aria-label="Administrator summary">
-      <div className="dashboard-heading">
-        <div>
-          <span>ADMIN SUMMARY</span>
-          <h2>Team overview</h2>
-        </div>
-        <UsersRound size={22} />
+    <section className="today-summary" aria-label="My day">
+      <div className="summary-stats">
+        <button type="button" onClick={onOpenMine}><strong>{openToday}</strong><span>To do today</span></button>
+        <button type="button" className={overdue ? 'is-warning' : ''} onClick={onOpenMine}><strong>{overdue}</strong><span>Overdue</span></button>
+        <button type="button" onClick={onOpenMine}><strong>{doneToday}</strong><span>Done today</span></button>
       </div>
-      <div className="stats-grid">
-        <div className="stat-card">
-          <ClipboardList size={19} />
-          <strong>{stats.active}</strong>
-          <span>Active</span>
-        </div>
-        <div className="stat-card">
-          <Check size={19} />
-          <strong>{stats.completedToday}</strong>
-          <span>Done today</span>
-        </div>
-        <div className={`stat-card ${stats.overdue ? 'stat-warning' : ''}`}>
-          <Clock3 size={19} />
-          <strong>{stats.overdue}</strong>
-          <span>Overdue</span>
-        </div>
-        <div className="stat-card">
-          <CalendarDays size={19} />
-          <strong>{stats.thisWeek}</strong>
-          <span>This week</span>
-        </div>
-      </div>
-      <div className="employee-summary">
-        <span>Tasks per employee · this week</span>
-        <div className="employee-chips">
-          {tasksPerEmployee.length ? tasksPerEmployee.map((person) => (
-            <span className="employee-chip" key={person.username}>
-              {person.username}<strong>{person.count}</strong>
-            </span>
-          )) : <em>No assigned tasks this week.</em>}
-        </div>
-      </div>
+      {next ? (
+        <button type="button" className="summary-next" onClick={() => onOpenTask(next)}>
+          <span className="summary-next-label">Next</span>
+          <span className="summary-next-title">{next.title}</span>
+          <span className="summary-next-when">{nextWhen}</span>
+          <ChevronRight size={18} />
+        </button>
+      ) : (
+        <div className="summary-next is-clear"><Check size={16} /> You have no open tasks.</div>
+      )}
+    </section>
+  )
+}
+
+function TeamStrip({ day, onOpen }: {
+  day: { duty: Shift[]; standby: Shift[]; leave: LeavePeriod[]; present: number }
+  onOpen: () => void
+}) {
+  const names = (items: { profile?: Profile | null }[]) => items.map((item) => item.profile?.username).filter(Boolean).join(', ')
+  return (
+    <button type="button" className="team-strip" onClick={onOpen} aria-label="Open team planning board">
+      <span className="team-strip-item"><i className="tag tag-duty">D</i>{names(day.duty) || '—'}</span>
+      <span className="team-strip-item"><i className="tag tag-standby">SB</i>{names(day.standby) || '—'}</span>
+      <span className="team-strip-item"><i className="tag tag-leave">L</i>{names(day.leave) || '—'}</span>
+      <span className="team-strip-present"><UsersRound size={15} />{day.present}</span>
+      <ChevronRight size={17} />
+    </button>
+  )
+}
+
+function AdminSummary({ stats, archivedCount, onOpenArchive }: {
+  stats: { active: number; overdue: number; thisWeek: number }
+  archivedCount: number
+  onOpenArchive: () => void
+}) {
+  return (
+    <section className="admin-summary" aria-label="Administrator summary">
+      <div><strong>{stats.thisWeek}</strong><span>Open this week</span></div>
+      <div><strong>{stats.active}</strong><span>Open total</span></div>
+      <div className={stats.overdue ? 'is-warning' : ''}><strong>{stats.overdue}</strong><span>Overdue</span></div>
+      <button type="button" onClick={onOpenArchive}><ArchiveRestore size={17} /><span>Trash{archivedCount ? ` (${archivedCount})` : ''}</span></button>
     </section>
   )
 }
@@ -1281,12 +1292,15 @@ function TaskPhoto({ path, compact = false }: { path: string; compact?: boolean 
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key !== 'Escape') return
+      // Capture phase + stopPropagation: close only the photo, not the sheet behind it.
+      event.stopPropagation()
+      setOpen(false)
     }
-    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('keydown', onKeyDown, true)
     return () => {
       document.body.style.overflow = previousOverflow
-      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('keydown', onKeyDown, true)
     }
   }, [open])
 
@@ -1366,53 +1380,66 @@ function TaskPhotoGallery({ paths, compact = false }: { paths: string[]; compact
   )
 }
 
+const NEXT_ACTION: Record<TaskStatus, { status: TaskStatus; label: string } | null> = {
+  scheduled: { status: 'in_progress', label: 'Start' },
+  blocked: { status: 'in_progress', label: 'Start' },
+  in_progress: { status: 'completed', label: 'Done' },
+  completed: { status: 'scheduled', label: 'Reopen' },
+  cancelled: null,
+}
+
 function TaskList({
   tasks,
   compact = false,
   selectedDate,
+  showDate = false,
+  todayIso,
   onEdit,
   onStatus,
-  onDelete,
 }: {
   tasks: Task[]
   compact?: boolean
   selectedDate?: string
+  showDate?: boolean
+  todayIso: string
   onEdit: (task: Task) => void
   onStatus: (task: Task, status: TaskStatus) => void
-  onDelete: (task: Task) => void
 }) {
-  if (!tasks.length) return <div className="empty-state">No tasks scheduled.</div>
   return (
-    <div className="task-list">
-      {tasks.map((task) => (
-        <article className={`task-card status-${task.status}`} key={task.id}>
-          <button className="task-main" onClick={() => onEdit(task)}>
-            <div className="task-topline">
-              <span className={`priority priority-${task.priority}`}>{PRIORITY_LABELS[task.priority]}</span>
-              <span className="time">{formatTaskTime(task, selectedDate)}</span>
-            </div>
-            <h2>{task.title}</h2>
-            {taskImagePaths(task).length > 0 && <TaskPhotoGallery paths={taskImagePaths(task)} compact={compact} />}
-            {!compact && task.description && <p>{task.description}</p>}
-            <div className="task-meta">
-              <span>{STATUS_LABELS[task.status]}</span>
-              <span>{task.assignees?.map((item) => item.username).join(', ') || 'Unassigned'}</span>
-            </div>
-          </button>
-          <div className="quick-actions">
-            <button onClick={() => onEdit(task)} aria-label={`Edit ${task.title}`}><Pencil size={15} /> Edit</button>
-            {task.status !== 'in_progress' && task.status !== 'completed' && (
-              <button onClick={() => onStatus(task, 'in_progress')}>Start</button>
-            )}
-            {task.status !== 'completed' && (
-              <button onClick={() => onStatus(task, 'completed')}><Check size={16} /> Complete</button>
-            )}
-            <button className="danger-link" onClick={() => onDelete(task)} aria-label="Delete task">
-              <Trash2 size={17} />
+    <div className={`task-list ${compact ? 'is-compact' : ''}`}>
+      {tasks.map((task) => {
+        const action = NEXT_ACTION[task.status]
+        const overdue = ACTIVE(task) && task.end_date < todayIso
+        const photos = taskImagePaths(task)
+        const people = task.assignees?.length ? task.assignees : task.owner ? [task.owner] : []
+        const when = showDate
+          ? `${formatShortDate(task.task_date)}${task.end_date !== task.task_date ? ` → ${formatShortDate(task.end_date)}` : ''}${task.start_time ? ` · ${task.start_time.slice(0, 5)}` : ''}`
+          : formatTaskTime(task, selectedDate)
+        return (
+          <article className={`task-card status-${task.status} ${overdue ? 'is-overdue' : ''}`} key={task.id}>
+            <button className="task-main" onClick={() => onEdit(task)} aria-label={`Open ${task.title}`}>
+              <div className="task-topline">
+                <span className="time"><Clock3 size={13} />{when}</span>
+                {task.status !== 'scheduled' && <span className={`status-badge badge-${task.status}`}>{STATUS_LABELS[task.status]}</span>}
+                {(task.priority === 'high' || task.priority === 'urgent') && <span className={`priority priority-${task.priority}`}>{PRIORITY_LABELS[task.priority]}</span>}
+              </div>
+              <h3>{task.title}</h3>
+              {!compact && task.description && <p>{task.description}</p>}
+              {photos.length > 0 && <TaskPhotoGallery paths={photos} compact={compact} />}
+              <div className="task-meta">
+                <UserRound size={13} />
+                <span>{people.map((item) => item.username).join(', ') || 'Unassigned'}</span>
+              </div>
             </button>
-          </div>
-        </article>
-      ))}
+            {action && (
+              <button className={`task-action action-${action.status}`} onClick={() => onStatus(task, action.status)} aria-label={`${action.label}: ${task.title}`}>
+                {action.status === 'completed' ? <Check size={18} /> : action.status === 'in_progress' ? <ChevronRight size={18} /> : <ArchiveRestore size={16} />}
+                <span>{action.label}</span>
+              </button>
+            )}
+          </article>
+        )
+      })}
     </div>
   )
 }
@@ -1429,31 +1456,31 @@ function ArchiveModal({
   onDelete: (task: Task) => void
 }) {
   return (
-    <div className="modal-backdrop">
-      <section className="task-modal archive-modal" role="dialog" aria-modal="true" aria-label="Task archive">
+    <Modal onClose={onClose} dismissOnBackdrop>
+      <section className="task-modal archive-modal" role="dialog" aria-modal="true" aria-label="Trash">
         <header>
           <div>
-            <h2>Task Archive</h2>
+            <h2>Trash</h2>
             <p>Deleted tasks can be restored or removed permanently.</p>
           </div>
-          <button type="button" onClick={onClose}><X /></button>
+          <button type="button" onClick={onClose} aria-label="Close"><X /></button>
         </header>
         <div className="archive-list">
           {tasks.length ? tasks.map((task) => (
             <article className="archive-item" key={task.id}>
               <div>
                 <strong>{task.title}</strong>
-                <span>{task.task_date} · {task.owner?.username || 'No owner'}</span>
+                <span>{formatShortDate(task.task_date)} · {task.owner?.username || 'No owner'}</span>
               </div>
               <div className="archive-actions">
                 <button className="restore-button" onClick={() => onRestore(task)}><ArchiveRestore size={16} /> Restore</button>
                 <button className="delete-forever" onClick={() => onDelete(task)}><Trash2 size={16} /> Delete</button>
               </div>
             </article>
-          )) : <div className="empty-state">Archive is empty.</div>}
+          )) : <EmptyState text="Trash is empty." />}
         </div>
       </section>
-    </div>
+    </Modal>
   )
 }
 
@@ -1464,6 +1491,7 @@ function TaskModal({
   editing,
   onClose,
   onSubmit,
+  onDelete,
   saving,
   photoFiles,
   setPhotoFiles,
@@ -1476,6 +1504,7 @@ function TaskModal({
   editing: Task | null
   onClose: () => void
   onSubmit: (event: FormEvent) => void
+  onDelete?: () => void
   saving: boolean
   photoFiles: File[]
   setPhotoFiles: (files: File[]) => void
@@ -1485,6 +1514,9 @@ function TaskModal({
   const existingPhotoPaths = taskImagePaths(editing).filter((path) => !removedPhotoPaths.includes(path))
   const totalPhotos = existingPhotoPaths.length + photoFiles.length
   const remainingPhotoSlots = Math.max(0, 3 - totalPhotos)
+  const orderedProfiles = [...profiles].sort((a, b) => Number(a.username.split('-')[1]) - Number(b.username.split('-')[1]))
+  const [detailsOpen, setDetailsOpen] = useState(() => Boolean(form.description) || totalPhotos > 0)
+  const safeClose = useCallback(() => { if (!saving) onClose() }, [saving, onClose])
 
   function addPhotoFiles(files: File[]) {
     if (!files.length || remainingPhotoSlots <= 0) return
@@ -1502,181 +1534,182 @@ function TaskModal({
   }
 
   return (
-    <div className="modal-backdrop">
-      <form className="task-modal" onSubmit={onSubmit}>
+    <Modal onClose={safeClose}>
+      <form className="task-modal" onSubmit={onSubmit} aria-label={editing ? 'Edit task' : 'New task'}>
         <header>
-          <h2>{editing ? 'Edit Task' : 'Add Task'}</h2>
-          <button type="button" onClick={onClose}><X /></button>
+          <h2>{editing ? 'Edit task' : 'New task'}</h2>
+          <button type="button" onClick={safeClose} aria-label="Close"><X /></button>
         </header>
 
         <label>
-          Title *
+          What needs to be done?
           <input
             maxLength={60}
             value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })}
+            placeholder="e.g. Check pump on line 2"
+            autoFocus={!editing}
             required
           />
-          <small>{form.title.length}/60</small>
+          {form.title.length > 45 && <small>{form.title.length}/60</small>}
         </label>
 
-        <label>
-          Description <span className="optional-label">Optional</span>
-          <textarea
-            maxLength={300}
-            rows={3}
-            value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-            placeholder="Optional when the photo explains the task"
-          />
-          <small>{form.description.length}/300</small>
-        </label>
-
-        <section className="task-photo-editor" aria-label="Task photos">
-          <div className="task-photo-editor-heading">
-            <div><strong>Photos</strong><span>Optional · maximum 3 photos · {totalPhotos}/3 used</span></div>
-            <ImageIcon size={20} />
-          </div>
-
-          {(existingPhotoPaths.length > 0 || photoFiles.length > 0) && (
-            <div className="task-photo-editor-grid">
-              {existingPhotoPaths.map((path, index) => (
-                <div className="task-photo-editor-item" key={path}>
-                  <TaskPhoto path={path} />
-                  <button type="button" className="photo-item-remove" onClick={() => setRemovedPhotoPaths([...removedPhotoPaths, path])} aria-label={`Remove photo ${index + 1}`}>
-                    <X size={16} />
-                  </button>
-                </div>
-              ))}
-              {photoFiles.map((file, index) => (
-                <div className="task-photo-editor-item" key={`${file.name}-${file.lastModified}-${index}`}>
-                  <LocalPhotoPreview file={file} />
-                  <button type="button" className="photo-item-remove" onClick={() => setPhotoFiles(photoFiles.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove new photo ${index + 1}`}>
-                    <X size={16} />
-                  </button>
-                </div>
+        {editing && (
+          <div className="field-group">
+            <span className="field-label">Status</span>
+            <div className="segmented status-picker">
+              {(['scheduled', 'in_progress', 'blocked', 'completed', 'cancelled'] as TaskStatus[]).map((value) => (
+                <button type="button" key={value} className={`${form.status === value ? 'active' : ''} pick-${value}`} aria-pressed={form.status === value} onClick={() => setForm({ ...form, status: value })}>{STATUS_LABELS[value]}</button>
               ))}
             </div>
-          )}
+          </div>
+        )}
 
-          <div className="task-photo-actions">
-            <label className={`photo-picker-button camera-button ${remainingPhotoSlots === 0 ? 'disabled' : ''}`}>
-              <Camera size={18} /><span>Take photo</span>
-              <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" disabled={remainingPhotoSlots === 0} onChange={(event) => {
-                addPhotoFiles(event.target.files ? Array.from(event.target.files) : [])
-                event.currentTarget.value = ''
-              }} />
+        <div className="field-group">
+          <span className="field-label">When</span>
+          <div className="when-grid">
+            <label>
+              <span className="sub-label">{form.multi_day ? 'Start date' : 'Date'}</span>
+              <input
+                type="date"
+                value={form.task_date}
+                onChange={(e) => {
+                  const taskDate = e.target.value
+                  setForm({ ...form, task_date: taskDate, end_date: form.end_date < taskDate ? taskDate : form.end_date })
+                }}
+                required
+              />
             </label>
-            <label className={`photo-picker-button ${remainingPhotoSlots === 0 ? 'disabled' : ''}`}>
-              <ImageIcon size={18} /><span>Gallery</span>
-              <input type="file" accept="image/jpeg,image/png,image/webp" multiple disabled={remainingPhotoSlots === 0} onChange={(event) => {
-                addPhotoFiles(event.target.files ? Array.from(event.target.files) : [])
-                event.currentTarget.value = ''
-              }} />
+            <label>
+              <span className="sub-label">From</span>
+              <input type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time: e.target.value })} />
+            </label>
+            <label>
+              <span className="sub-label">To</span>
+              <input type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time: e.target.value })} />
             </label>
           </div>
-
-          {removedPhotoPaths.length > 0 && (
-            <button type="button" className="restore-photo-button" onClick={() => setRemovedPhotoPaths([])}>Restore removed photos</button>
+          {form.multi_day && (
+            <label className="end-date-field">
+              <span className="sub-label">End date</span>
+              <input type="date" value={form.end_date} min={form.task_date} onChange={(e) => setForm({ ...form, end_date: e.target.value })} required />
+            </label>
           )}
-          <small>Up to 3 photos per task. Each photo is compressed before upload. JPEG, PNG and WebP are supported.</small>
-        </section>
-
-        <div className="form-grid">
-          <label>
-            Start Date *
-            <input
-              type="date"
-              value={form.task_date}
-              onChange={(e) => {
-                const taskDate = e.target.value
-                setForm({
-                  ...form,
-                  task_date: taskDate,
-                  end_date: form.ends_next_day ? addIsoDays(taskDate, 1) : (form.end_date < taskDate ? taskDate : form.end_date),
-                })
-              }}
-              required
-            />
-          </label>
-          <label>
-            Start Time
-            <input type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time: e.target.value })} />
-          </label>
-          <label>
-            End Date *
-            <input
-              type="date"
-              value={form.end_date}
-              min={form.task_date}
-              disabled={form.ends_next_day}
-              onChange={(e) => setForm({ ...form, end_date: e.target.value, ends_next_day: e.target.value === addIsoDays(form.task_date, 1) })}
-              required
-            />
-          </label>
-          <label className="check-label next-day-check">
-            <input
-              type="checkbox"
-              checked={form.ends_next_day}
-              onChange={(e) => setForm({
-                ...form,
-                ends_next_day: e.target.checked,
-                end_date: e.target.checked ? addIsoDays(form.task_date, 1) : form.task_date,
-              })}
-            />
-            <span>Ends next day</span>
-          </label>
-          <label>
-            End Time
-            <input type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time: e.target.value })} />
-          </label>
-          <label>
-            Owner
-            <select value={form.owner_id} onChange={(e) => setForm({ ...form, owner_id: e.target.value })}>
-              <option value="">No owner</option>
-              {profiles.map((item) => <option key={item.id} value={item.id}>{item.username}</option>)}
-            </select>
-          </label>
-          <label>
-            Status
-            <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value as TaskStatus })}>
-              {Object.entries(STATUS_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <label>
-            Priority
-            <select value={form.priority} onChange={(e) => setForm({ ...form, priority: e.target.value as TaskPriority })}>
-              {Object.entries(PRIORITY_LABELS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
+          <div className="when-options">
+            <label className="switch-label">
+              <input
+                type="checkbox"
+                checked={form.multi_day}
+                onChange={(e) => setForm({ ...form, multi_day: e.target.checked, end_date: e.target.checked ? (form.end_date > form.task_date ? form.end_date : addIsoDays(form.task_date, 1)) : form.task_date })}
+              />
+              <span>Ends on a later day</span>
+            </label>
+            <span className="hint">{form.start_time ? '' : 'No time = all day'}</span>
+          </div>
         </div>
 
-        <fieldset>
-          <legend>Assigned Users</legend>
-          <div className="assignee-grid">
-            {profiles.map((item) => (
-              <label className="check-label" key={item.id}>
-                <input
-                  type="checkbox"
-                  checked={form.assignee_ids.includes(item.id)}
-                  onChange={() => toggleAssignee(item.id)}
-                />
-                <span>{item.username}</span>
-              </label>
+        <div className="field-group">
+          <span className="field-label">Assigned to <span className="hint">first selected = responsible</span></span>
+          <div className="assignee-chips">
+            {orderedProfiles.map((item) => {
+              const position = form.assignee_ids.indexOf(item.id)
+              return (
+                <button type="button" key={item.id} className={`assignee-chip ${position >= 0 ? 'active' : ''} ${position === 0 ? 'is-owner' : ''}`} aria-pressed={position >= 0} onClick={() => toggleAssignee(item.id)}>
+                  {item.username.replace('IMP-', '')}
+                </button>
+              )
+            })}
+          </div>
+          <small className="assignee-summary">{form.assignee_ids.length ? form.assignee_ids.map((id) => profiles.find((item) => item.id === id)?.username).filter(Boolean).join(', ') : 'Nobody assigned'}</small>
+        </div>
+
+        <div className="field-group">
+          <span className="field-label">Priority</span>
+          <div className="segmented priority-picker">
+            {(Object.keys(PRIORITY_LABELS) as TaskPriority[]).map((value) => (
+              <button type="button" key={value} className={`${form.priority === value ? 'active' : ''} pick-${value}`} aria-pressed={form.priority === value} onClick={() => setForm({ ...form, priority: value })}>{PRIORITY_LABELS[value]}</button>
             ))}
           </div>
-        </fieldset>
+        </div>
 
-        <footer>
-          <button type="button" className="secondary-button" onClick={onClose} disabled={saving}>Cancel</button>
-          <button className="primary-button" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save Changes' : 'Create Task'}</button>
+        <button type="button" className={`details-toggle ${detailsOpen ? 'open' : ''}`} onClick={() => setDetailsOpen(!detailsOpen)} aria-expanded={detailsOpen}>
+          <span>Description & photos {(form.description || totalPhotos) ? <em>{[form.description ? 'note' : '', totalPhotos ? `${totalPhotos} photo${totalPhotos > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ')}</em> : <em>optional</em>}</span>
+          <ChevronDown size={18} />
+        </button>
+
+        {detailsOpen && (<>
+          <label>
+            Description
+            <textarea
+              maxLength={300}
+              rows={3}
+              value={form.description}
+              onChange={(e) => setForm({ ...form, description: e.target.value })}
+              placeholder="Details, location, part numbers…"
+            />
+            {form.description.length > 250 && <small>{form.description.length}/300</small>}
+          </label>
+
+          <section className="task-photo-editor" aria-label="Task photos">
+            <div className="task-photo-editor-heading">
+              <div><strong>Photos</strong><span>{totalPhotos}/3</span></div>
+            </div>
+
+            {(existingPhotoPaths.length > 0 || photoFiles.length > 0) && (
+              <div className="task-photo-editor-grid">
+                {existingPhotoPaths.map((path, index) => (
+                  <div className="task-photo-editor-item" key={path}>
+                    <TaskPhoto path={path} />
+                    <button type="button" className="photo-item-remove" onClick={() => setRemovedPhotoPaths([...removedPhotoPaths, path])} aria-label={`Remove photo ${index + 1}`}>
+                      <X size={16} />
+                    </button>
+                  </div>
+                ))}
+                {photoFiles.map((file, index) => (
+                  <div className="task-photo-editor-item" key={`${file.name}-${file.lastModified}-${index}`}>
+                    <LocalPhotoPreview file={file} />
+                    <button type="button" className="photo-item-remove" onClick={() => setPhotoFiles(photoFiles.filter((_, itemIndex) => itemIndex !== index))} aria-label={`Remove new photo ${index + 1}`}>
+                      <X size={16} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {remainingPhotoSlots > 0 && (
+              <div className="task-photo-actions">
+                <label className="photo-picker-button camera-button">
+                  <Camera size={18} /><span>Take photo</span>
+                  <input type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={(event) => {
+                    addPhotoFiles(event.target.files ? Array.from(event.target.files) : [])
+                    event.currentTarget.value = ''
+                  }} />
+                </label>
+                <label className="photo-picker-button">
+                  <ImageIcon size={18} /><span>Gallery</span>
+                  <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(event) => {
+                    addPhotoFiles(event.target.files ? Array.from(event.target.files) : [])
+                    event.currentTarget.value = ''
+                  }} />
+                </label>
+              </div>
+            )}
+
+            {removedPhotoPaths.length > 0 && (
+              <button type="button" className="restore-photo-button" onClick={() => setRemovedPhotoPaths([])}>Restore removed photos</button>
+            )}
+          </section>
+        </>)}
+
+        <footer className={onDelete ? 'has-delete' : ''}>
+          {onDelete && <button type="button" className="delete-button" onClick={onDelete} disabled={saving} aria-label="Move task to trash"><Trash2 size={18} /></button>}
+          <button type="button" className="secondary-button" onClick={safeClose} disabled={saving}>Cancel</button>
+          <button className="primary-button" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Create task'}</button>
         </footer>
       </form>
-    </div>
+    </Modal>
   )
 }
-
-
 
 function ShiftModal({ form, setForm, profiles, editing, onClose, onSubmit, saving }: {
   form: ShiftFormData
@@ -1687,25 +1720,25 @@ function ShiftModal({ form, setForm, profiles, editing, onClose, onSubmit, savin
   onSubmit: (event: FormEvent) => void
   saving: boolean
 }) {
-  return <div className="modal-backdrop">
+  return <Modal onClose={onClose}>
     <form className="task-modal shift-modal" onSubmit={onSubmit}>
-      <header><div><h2>{editing ? 'Edit Duty / Stand By' : 'Add Duty / Stand By'}</h2><p>The shift is assigned to its start date and ends automatically the next day.</p></div><button type="button" onClick={onClose}><X /></button></header>
+      <header><div><h2>{editing ? 'Edit Duty / Stand By' : 'Add Duty / Stand By'}</h2><p>Starts on the selected date and ends the next day.</p></div><button type="button" onClick={onClose} aria-label="Close"><X /></button></header>
       <label>Employee<select value={form.profile_id} onChange={(e) => setForm({ ...form, profile_id: e.target.value })} required>
         <option value="">Select employee</option>{profiles.map((item) => <option key={item.id} value={item.id}>{item.username}</option>)}
       </select></label>
-      <div className="shift-type-picker">
-        <button type="button" className={form.shift_type === 'duty' ? 'active' : ''} onClick={() => setForm({ ...form, shift_type: 'duty' })}>🟦 Duty</button>
-        <button type="button" className={form.shift_type === 'standby' ? 'active' : ''} onClick={() => setForm({ ...form, shift_type: 'standby' })}>🟪 Stand By</button>
+      <div className="segmented shift-type-picker">
+        <button type="button" className={form.shift_type === 'duty' ? 'active' : ''} aria-pressed={form.shift_type === 'duty'} onClick={() => setForm({ ...form, shift_type: 'duty' })}><i className="tag tag-duty">D</i> Duty</button>
+        <button type="button" className={form.shift_type === 'standby' ? 'active' : ''} aria-pressed={form.shift_type === 'standby'} onClick={() => setForm({ ...form, shift_type: 'standby' })}><i className="tag tag-standby">SB</i> Stand By</button>
       </div>
       <div className="form-grid">
-        <label>Start Date *<input type="date" value={form.start_date} onChange={(e) => { const start_date=e.target.value; setForm({ ...form, start_date, end_date:addIsoDays(start_date,1) }) }} required /></label>
-        <label>Start Time *<input type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time:e.target.value })} required /></label>
-        <label>End Date<input type="date" value={form.end_date} disabled /></label>
-        <label>End Time *<input type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time:e.target.value })} required /></label>
+        <label>Start date<input type="date" value={form.start_date} onChange={(e) => { const start_date = e.target.value; setForm({ ...form, start_date, end_date: addIsoDays(start_date, 1) }) }} required /></label>
+        <label>Start time<input type="time" value={form.start_time} onChange={(e) => setForm({ ...form, start_time: e.target.value })} required /></label>
+        <label>Ends<input type="date" value={form.end_date} disabled /></label>
+        <label>End time<input type="time" value={form.end_time} onChange={(e) => setForm({ ...form, end_time: e.target.value })} required /></label>
       </div>
       <footer><button type="button" className="secondary-button" onClick={onClose} disabled={saving}>Cancel</button><button className="primary-button" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save changes' : 'Save shift'}</button></footer>
     </form>
-  </div>
+  </Modal>
 }
 
 function formatTaskTime(task: Task, day?: string) {
@@ -1786,12 +1819,13 @@ function PlanningBoard({
 
   function CellContent({ cell }: { cell: BoardCell }) {
     const shift = cell.shifts[0]
-    const normal = cell.tasks.filter((task) => task.status !== 'cancelled')
-    return <span className="board-icons" aria-label={`${cell.profile.username} ${toIsoDate(cell.date)}`}>
-      {cell.leave ? <span title="Leave">🟥</span> : shift ? <span title={shift.shift_type === 'duty' ? 'Duty' : 'Stand By'}>{shift.shift_type === 'duty' ? '🟦' : '🟪'}</span> : null}
-      {!cell.leave && normal.slice(0, 2).map((task) => <span key={task.id} title={task.title}>📋</span>)}
-      {!cell.leave && normal.length > 2 && <small>+{normal.length - 2}</small>}
-      {!cell.leave && !shift && normal.length === 0 && <span className="free-dot" title="Free">●</span>}
+    const active = activeTaskCount(cell)
+    const done = cell.tasks.length - active
+    if (cell.leave) return <span className="board-icons"><i className="tag tag-leave">L</i></span>
+    return <span className="board-icons">
+      {shift && <i className={`tag tag-${shift.shift_type}`}>{shift.shift_type === 'duty' ? 'D' : 'SB'}</i>}
+      {active > 0 && <i className="task-count">{active}</i>}
+      {active === 0 && done > 0 && <i className="task-count is-done"><Check size={11} /></i>}
     </span>
   }
 
@@ -1817,12 +1851,15 @@ function PlanningBoard({
     </div>
 
     <div className="board-legend" aria-label="Board legend">
-      <strong>Legend</strong>
-      <span>🟦 Duty</span><span>🟪 Stand By</span><span>🟥 Leave</span><span>📋 Task</span><span><b className="legend-free-dot">●</b> Free</span>
+      <span><i className="tag tag-duty">D</i> Duty</span>
+      <span><i className="tag tag-standby">SB</i> Stand By</span>
+      <span><i className="tag tag-leave">L</i> Leave</span>
+      <span><i className="task-count">2</i> Open tasks</span>
+      <span><i className="legend-empty" /> Free</span>
     </div>
 
     {boardMode === 'week' ? <>
-      <p className="board-help">Full-week overview. Tap a day header for a clearer day view, or tap any cell for details and quick assignment.</p>
+      <p className="board-help">Tap a cell to see details or assign work. Tap a day for the list view.</p>
       <div className="board-week-wrap">
         <div className="board-grid board-grid-compact" style={{ gridTemplateColumns: `66px repeat(7, minmax(0, 1fr))` }}>
           <div className="board-corner">IMP</div>
@@ -1849,36 +1886,39 @@ function PlanningBoard({
         {focusedCells.map((cell) => {
           const shift = cell.shifts[0]
           const count = activeTaskCount(cell)
-          const status = cell.leave ? `🟥 ${LEAVE_LABELS[cell.leave.leave_type]}` : shift ? `${shift.shift_type === 'duty' ? '🟦 Duty' : '🟪 Stand By'}` : count === 0 ? 'Free' : `${count} active task${count === 1 ? '' : 's'}`
           return <button type="button" key={cell.profile.id} className={`board-focus-row ${cell.leave ? 'is-leave' : count === 0 && !shift ? 'is-free' : ''}`} onClick={() => setSelected(cell)}>
             <strong>{cell.profile.username}</strong>
-            <span className="board-focus-status">{status}</span>
-            <span className="board-focus-count">{cell.tasks.length ? `${cell.tasks.length} 📋` : ''}</span>
+            <span className="board-focus-status">
+              {cell.leave ? <><i className="tag tag-leave">L</i> {LEAVE_LABELS[cell.leave.leave_type]}</>
+                : shift ? <><i className={`tag tag-${shift.shift_type}`}>{shift.shift_type === 'duty' ? 'D' : 'SB'}</i> {shift.shift_type === 'duty' ? 'Duty' : 'Stand By'}</>
+                : count === 0 ? <span className="muted">Free</span> : null}
+            </span>
+            <span className="board-focus-count">{count ? `${count} open` : ''}</span>
             <ChevronRight size={18} />
           </button>
         })}
       </div>
     </>}
 
-    {selected && <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null) }}>
-      <section className="task-modal board-detail-modal">
-        <header><div><h2>{selected.profile.username}</h2><p>{formatLongDay(selected.date)}</p></div><button type="button" onClick={() => setSelected(null)}><X /></button></header>
-        {selected.leave && <div className="board-detail-status leave-status">🟥 {LEAVE_LABELS[selected.leave.leave_type]}</div>}
+    {selected && <Modal onClose={() => setSelected(null)} dismissOnBackdrop>
+      <section className="task-modal board-detail-modal" role="dialog" aria-modal="true" aria-label={`${selected.profile.username}, ${formatLongDay(selected.date)}`}>
+        <header><div><h2>{selected.profile.username}</h2><p>{formatLongDay(selected.date)}</p></div><button type="button" onClick={() => setSelected(null)} aria-label="Close"><X /></button></header>
+        {selected.leave && <div className="board-detail-status leave-status"><i className="tag tag-leave">L</i> {LEAVE_LABELS[selected.leave.leave_type]} · {formatShortDate(selected.leave.start_date)} → {formatShortDate(selected.leave.end_date)}</div>}
         {selected.shifts.map((shift) => <div className="shift-detail shift-detail-managed" key={shift.id}>
-          <span>{shift.shift_type === 'duty' ? '🟦' : '🟪'}</span>
-          <div><strong>{shift.shift_type === 'duty' ? 'Duty' : 'Stand By'}</strong><small>{shift.start_date} {shift.start_time.slice(0,5)} → {shift.end_date} {shift.end_time.slice(0,5)}</small></div>
+          <i className={`tag tag-${shift.shift_type}`}>{shift.shift_type === 'duty' ? 'D' : 'SB'}</i>
+          <div><strong>{shift.shift_type === 'duty' ? 'Duty' : 'Stand By'}</strong><small>{formatShortDate(shift.start_date)} {shift.start_time.slice(0, 5)} → {formatShortDate(shift.end_date)} {shift.end_time.slice(0, 5)}</small></div>
           <div className="shift-detail-actions">
             <button type="button" className="icon-action" aria-label="Edit shift" onClick={() => { setSelected(null); onEditShift(shift) }}><Pencil size={16} /></button>
             <button type="button" className="icon-action danger" aria-label="Delete shift" onClick={async () => { const deleted = await onDeleteShift(shift); if (deleted) setSelected((current) => current ? { ...current, shifts: current.shifts.filter((item) => item.id !== shift.id) } : current) }}><Trash2 size={16} /></button>
           </div>
         </div>)}
-        {selected.tasks.length ? <div className="board-detail-list">{selected.tasks.map((task) => <button type="button" key={task.id} onClick={() => { setSelected(null); onEdit(task) }}><span>📋</span><div><strong>{task.title}</strong><small>{formatTaskTime(task, toIsoDate(selected.date))}</small></div><ChevronRight size={18} /></button>)}</div> : selected.shifts.length ? null : <div className="empty-state compact-empty">No entries for this day.</div>}
+        {selected.tasks.length ? <div className="board-detail-list">{selected.tasks.map((task) => <button type="button" key={task.id} onClick={() => { setSelected(null); onEdit(task) }}><span className={`status-dot dot-${task.status}`} /><div><strong>{task.title}</strong><small>{formatTaskTime(task, toIsoDate(selected.date))} · {STATUS_LABELS[task.status]}</small></div><ChevronRight size={18} /></button>)}</div> : selected.shifts.length ? null : <div className="empty-state compact-empty"><span>No entries for this day.</span></div>}
         <footer className="board-action-footer">
           <button className="primary-button" type="button" onClick={() => { const { profile, date } = selected; setSelected(null); onAssign(profile, date) }}><Plus size={18} /> Add task</button>
-          {!selected.leave && selected.shifts.length === 0 && <button className="secondary-button" type="button" onClick={() => { const { profile, date } = selected; setSelected(null); onAddShift(profile, date) }}><Clock3 size={18} /> Add Duty / Stand By</button>}
+          {!selected.leave && selected.shifts.length === 0 && <button className="secondary-button" type="button" onClick={() => { const { profile, date } = selected; setSelected(null); onAddShift(profile, date) }}><Clock3 size={18} /> Add shift</button>}
         </footer>
       </section>
-    </div>}
+    </Modal>}
   </section>
 }
 
@@ -1893,18 +1933,18 @@ function LeavePage({ leaves, onAdd, onEdit, onDelete, canDelete }: { leaves: Lea
 
   return <section className="leave-page">
     <div className="leave-page-header">
-      <div><h2>Leave</h2><p>Current, upcoming and previous absences.</p></div>
-      <button type="button" className="primary-button leave-add-button" onClick={onAdd}><Plus size={17} /> Add Leave</button>
+      <p>Current, upcoming and previous absences.</p>
+      <button type="button" className="primary-button leave-add-button" onClick={onAdd}><Plus size={17} /> Add leave</button>
     </div>
 
     <div className="leave-section">
       <h3>Current & upcoming <span>{activeAndUpcoming.length}</span></h3>
-      {activeAndUpcoming.length ? <LeaveList leaves={activeAndUpcoming} onEdit={onEdit} onDelete={onDelete} canDelete={canDelete} /> : <div className="empty-state">No current or upcoming leave.</div>}
+      {activeAndUpcoming.length ? <LeaveList leaves={activeAndUpcoming} onEdit={onEdit} onDelete={onDelete} canDelete={canDelete} /> : <EmptyState text="No current or upcoming leave." />}
     </div>
 
     <div className="leave-section">
       <h3>Previous <span>{past.length}</span></h3>
-      {past.length ? <LeaveList leaves={past} onEdit={onEdit} onDelete={onDelete} canDelete={canDelete} /> : <div className="empty-state">No previous leave.</div>}
+      {past.length ? <LeaveList leaves={past} onEdit={onEdit} onDelete={onDelete} canDelete={canDelete} /> : <EmptyState text="No previous leave." />}
     </div>
   </section>
 }
@@ -1913,7 +1953,7 @@ function LeaveList({ leaves, compact = false, onEdit, onDelete, canDelete = fals
   if (!leaves.length) return null
   return <div className="leave-list">{leaves.map((leave) => <article className="leave-card" key={leave.id}>
     <Palmtree size={18} />
-    <div className="leave-card-content"><strong>{leave.profile?.username || 'Employee'} · {LEAVE_LABELS[leave.leave_type]}</strong>{!compact && <span>{leave.start_date} → {leave.end_date}{leave.note ? ` · ${leave.note}` : ''}</span>}</div>
+    <div className="leave-card-content"><strong>{leave.profile?.username || 'Employee'} · {LEAVE_LABELS[leave.leave_type]}</strong>{!compact && <span>{formatShortDate(leave.start_date)} → {formatShortDate(leave.end_date)}{leave.note ? ` · ${leave.note}` : ''}</span>}</div>
     {!compact && onEdit && <div className="leave-card-actions">
       <button type="button" className="icon-action" onClick={() => onEdit(leave)} aria-label="Edit leave" title="Edit leave"><Pencil size={17} /></button>
       {canDelete && onDelete && <button type="button" className="icon-action danger" onClick={() => onDelete(leave)} aria-label="Delete leave" title="Delete leave"><Trash2 size={17} /></button>}
@@ -1922,8 +1962,8 @@ function LeaveList({ leaves, compact = false, onEdit, onDelete, canDelete = fals
 }
 
 function LeaveModal({ form, setForm, profiles, editing, onClose, onSubmit, saving }: { form: LeaveFormData; setForm: (next: LeaveFormData) => void; profiles: Profile[]; editing: boolean; onClose: () => void; onSubmit: (event: FormEvent) => void; saving: boolean }) {
-  return <div className="modal-backdrop"><form className="task-modal" onSubmit={onSubmit}>
-    <header><div><h2>{editing ? 'Edit Leave' : 'Add Leave'}</h2><p>One entry can cover several days.</p></div><button type="button" onClick={onClose}><X /></button></header>
+  return <Modal onClose={onClose}><form className="task-modal" onSubmit={onSubmit}>
+    <header><div><h2>{editing ? 'Edit leave' : 'Add leave'}</h2><p>One entry can cover several days.</p></div><button type="button" onClick={onClose} aria-label="Close"><X /></button></header>
     <div className="form-grid">
       <label>Employee *<select value={form.profile_id} onChange={(e) => setForm({...form, profile_id:e.target.value})} required><option value="">Select employee</option>{profiles.map((p)=><option key={p.id} value={p.id}>{p.username}</option>)}</select></label>
       <label>Leave Type<select value={form.leave_type} onChange={(e)=>setForm({...form, leave_type:e.target.value as LeaveFormData['leave_type']})}>{Object.entries(LEAVE_LABELS).map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></label>
@@ -1932,7 +1972,7 @@ function LeaveModal({ form, setForm, profiles, editing, onClose, onSubmit, savin
     </div>
     <label>Note<textarea rows={3} maxLength={300} value={form.note} onChange={(e)=>setForm({...form,note:e.target.value})} /></label>
     <footer><button type="button" className="secondary-button" onClick={onClose}>Cancel</button><button className="primary-button" disabled={saving}>{saving ? 'Saving…' : editing ? 'Save Changes' : 'Create Leave'}</button></footer>
-  </form></div>
+  </form></Modal>
 }
 
 export default App
