@@ -11,7 +11,8 @@
 //   VAPID_PRIVATE_KEY  required
 //   VAPID_PUBLIC_KEY   optional, defaults to the key built into the app
 //   VAPID_SUBJECT      optional, defaults to the app's address
-// SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are provided by Supabase.
+// SUPABASE_URL and the service key (SUPABASE_SERVICE_ROLE_KEY, or SUPABASE_SECRET_KEYS
+// in projects that use the new API keys) are provided by Supabase.
 
 import { createClient } from 'npm:@supabase/supabase-js@2'
 import webpush from 'npm:web-push@3.6.7'
@@ -23,7 +24,7 @@ const DEFAULT_SUBJECT = 'https://updates00-jpg.github.io/imp-weekly-board/'
 
 const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-retry-count, x-region',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 }
 
@@ -45,10 +46,31 @@ interface Payload {
   url: string
 }
 
+/** Legacy service_role JWT, or the new secret key (sb_secret_...) when legacy keys are off. */
+function serviceKey(): string | undefined {
+  const legacy = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
+  if (legacy) return legacy
+  try {
+    const keys = JSON.parse(Deno.env.get('SUPABASE_SECRET_KEYS') || '{}') as Record<string, string>
+    return keys.default || Object.values(keys)[0]
+  } catch {
+    return undefined
+  }
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders })
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
+  try {
+    return await handle(req)
+  } catch (error) {
+    // Always answer with CORS headers, so the app can show what went wrong.
+    console.error('send-push failed', error)
+    return json({ error: `Server error: ${(error as Error)?.message || String(error)}` }, 500)
+  }
+})
 
+async function handle(req: Request): Promise<Response> {
   const privateKey = Deno.env.get('VAPID_PRIVATE_KEY')
   if (!privateKey) return json({ error: 'VAPID_PRIVATE_KEY is not set' }, 500)
   webpush.setVapidDetails(
@@ -57,16 +79,20 @@ Deno.serve(async (req) => {
     privateKey,
   )
 
-  const admin = createClient(Deno.env.get('SUPABASE_URL')!, Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!, {
+  const key = serviceKey()
+  if (!key) return json({ error: 'No service key available to the function' }, 500)
+  const admin = createClient(Deno.env.get('SUPABASE_URL')!, key, {
     auth: { persistSession: false, autoRefreshToken: false },
   })
 
   // Only signed-in, active users may call the function.
   const token = (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')
-  const { data: userData } = token ? await admin.auth.getUser(token) : { data: { user: null } }
+  if (!token) return json({ error: 'Not signed in' }, 401)
+  const { data: userData, error: userError } = await admin.auth.getUser(token)
   const user = userData?.user
-  if (!user) return json({ error: 'Not signed in' }, 401)
-  const { data: caller } = await admin.from('profiles').select('id, active').eq('id', user.id).maybeSingle()
+  if (!user) return json({ error: `Not signed in${userError ? ` (${userError.message})` : ''}` }, 401)
+  const { data: caller, error: callerError } = await admin.from('profiles').select('id, active').eq('id', user.id).maybeSingle()
+  if (callerError) return json({ error: `Could not read profile: ${callerError.message}` }, 500)
   if (!caller?.active) return json({ error: 'Inactive user' }, 403)
 
   const body = await req.json().catch(() => ({})) as { action?: string }
@@ -157,4 +183,4 @@ Deno.serve(async (req) => {
       .map(({ title, body, tag, url }) => ({ title, body, tag, url })),
   )
   return json({ claimed: rows.length, notifications: messages.length, ...result })
-})
+}

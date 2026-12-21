@@ -103,12 +103,27 @@ export async function syncPushSubscription(): Promise<void> {
   if (subscription) await saveSubscription(subscription)
 }
 
+/** Turns a functions.invoke error into a message that says what actually failed. */
+async function describeFunctionError(error: unknown): Promise<string> {
+  console.warn('send-push failed:', error)
+  const context = (error as { context?: unknown })?.context
+  if (context instanceof Response) {
+    let detail = ''
+    try {
+      const body = await context.clone().json()
+      detail = typeof body?.error === 'string' ? body.error : typeof body?.message === 'string' ? body.message : ''
+    } catch {
+      detail = await context.text().catch(() => '')
+    }
+    if (context.status === 404) return 'Notifications are not set up on the server yet (send-push not found).'
+    return `Notification server error ${context.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`
+  }
+  return 'Could not reach the notification server. Check your connection and try again.'
+}
+
 export async function sendTestPush(): Promise<number> {
   const { data, error } = await supabase.functions.invoke('send-push', { body: { action: 'test' } })
-  if (error) {
-    console.warn('send-push test failed:', error)
-    throw new Error('Could not send a test. Check your connection; if it keeps failing, notifications are not set up on the server yet.')
-  }
+  if (error) throw new Error(await describeFunctionError(error))
   return Number((data as { sent?: number })?.sent || 0)
 }
 
